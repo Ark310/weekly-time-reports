@@ -27,6 +27,14 @@
 
 ---
 
+## Execution order
+
+Tasks run **1 → 8, then 10, then 9, then 11**.
+
+Task 9's `excel_writer` imports `write_validation_sheet` from Task 10, so Task 10 must
+land first or Task 9's tests cannot even import. Nothing else in the plan is
+order-sensitive; the numbering is kept as written so task briefs stay stable.
+
 ## File Structure
 
 | File | Responsibility |
@@ -2060,17 +2068,23 @@ def test_department_average_divides_by_team_count_not_a_hardcoded_number():
 
 
 def test_the_sum_range_covers_every_member_row():
-    """The legacy sheet's SUM(M25:M40) missed the 17th Development member."""
-    roster = ROSTER + [RosterEntry(f"dev{i}", f"Dev {i}", "Business Services")
-                       for i in range(3)]
+    """The legacy sheet's SUM(M25:M40) missed Development's 17th member.
+
+    One department only, so the row numbers are fully determined: header on row 2,
+    department on row 3, five members on rows 4-8, Grand Total on row 9.
+    """
+    roster = [
+        RosterEntry("oakes", "Oakes Sandoval", "Business Services"),
+        RosterEntry("shaymilan", "Shay Milan", "Business Services"),
+    ] + [RosterEntry(f"dev{i}", f"Dev {i}", "Business Services") for i in range(3)]
     ws = sheet_for(sample_report(roster=roster))
-    dept_row = next(r for r in range(3, 20) if ws.cell(row=r, column=1).value
-                    == "Business Services")
-    members = [r for r in range(dept_row + 1, dept_row + 20)
-               if ws.cell(row=r, column=1).value
-               and ws.cell(row=r, column=1).value not in ("SQA", "Grand Total")]
-    last = members[-1]
-    assert ws.cell(row=dept_row, column=13).value == f"=SUM(M{dept_row+1}:M{last})"
+
+    assert ws["A3"].value == "Business Services"
+    assert [ws.cell(row=r, column=1).value for r in range(4, 9)] == \
+        ["dev0", "dev1", "dev2", "oakes", "shaymilan"]
+    assert ws["M3"].value == "=SUM(M4:M8)"
+    assert ws["T3"].value == "=COUNT(M4:M8)"
+    assert ws["A9"].value == "Grand Total"
 
 
 def test_a_leave_marker_is_written_when_no_hours_were_logged():
