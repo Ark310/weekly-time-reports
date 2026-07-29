@@ -22,6 +22,9 @@ output/
 .claude/settings.local.json
 *.log
 
+# Subagent-driven-development scratch: ledger, briefs, reports, review packages
+.superpowers/
+
 # Office lock files
 ~$*
 
