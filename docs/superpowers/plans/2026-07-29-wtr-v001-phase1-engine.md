@@ -107,13 +107,12 @@ def test_settings_overrides_are_honoured():
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
-FORBIDDEN = {
-    "openpyxl", "playwright", "PySide6", "keyring", "requests",
-    "httpx", "pandas", "urllib", "socket", "sqlite3",
-}
 CORE = Path(__file__).resolve().parent.parent / "wtr" / "core"
+IO_METHODS = {"open", "read_text", "write_text", "read_bytes", "write_bytes",
+              "listdir", "stat"}
 
 
 def _imported_roots(path: Path) -> set[str]:
@@ -127,25 +126,72 @@ def _imported_roots(path: Path) -> set[str]:
     return roots
 
 
+def _allowed_roots() -> set[str]:
+    """Real stdlib, plus our own package. NOT a blocklist.
+
+    A blocklist of known-bad names would pass silently for anything not on it —
+    pydantic, attrs, boto3, subprocess. Ten later tasks trust this gate, so it
+    must assert what the architecture actually requires.
+    """
+    return set(sys.stdlib_module_names) | {"wtr"}
+
+
 def test_core_imports_only_stdlib_and_itself():
+    allowed = _allowed_roots()
     offenders = {}
     for py in CORE.rglob("*.py"):
-        bad = _imported_roots(py) & FORBIDDEN
+        bad = _imported_roots(py) - allowed
         if bad:
             offenders[py.name] = sorted(bad)
-    assert offenders == {}, f"wtr/core must stay pure, found: {offenders}"
+    assert offenders == {}, \
+        f"wtr/core must only import stdlib and wtr, found: {offenders}"
+
+
+def test_the_purity_guard_actually_bites(tmp_path):
+    """A guard that can pass vacuously is worse than none. Prove it detects.
+
+    Exercises the real _imported_roots + _allowed_roots path against a file
+    written outside wtr/core, so the guard can never silently rot.
+    """
+    offender = tmp_path / "forbidden_module.py"
+    offender.write_text("import openpyxl\nfrom pydantic import BaseModel\n",
+                        encoding="utf-8")
+    bad = _imported_roots(offender) - _allowed_roots()
+    assert bad == {"openpyxl", "pydantic"}
+
+
+def _io_calls(path: Path) -> list[str]:
+    """Names of filesystem calls in one module, found via AST.
+
+    AST rather than a substring grep: a grep false-positives on a docstring
+    that merely mentions open(), and misses os.listdir / Path(...).stat().
+    """
+    hits: list[str] = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == "open":
+            hits.append("open()")
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in IO_METHODS:
+            hits.append(f".{node.func.attr}()")
+    return hits
 
 
 def test_core_does_no_file_io():
-    """open()/Path.read_* have no place in the pure core."""
-    offenders = {}
-    for py in CORE.rglob("*.py"):
-        src = py.read_text(encoding="utf-8")
-        hits = [tok for tok in ("open(", "read_text", "write_text", "read_bytes")
-                if tok in src]
-        if hits:
-            offenders[py.name] = hits
+    offenders = {py.name: calls for py in CORE.rglob("*.py")
+                 if (calls := _io_calls(py))}
     assert offenders == {}, f"wtr/core must not touch the filesystem: {offenders}"
+
+
+def test_the_io_guard_ignores_docstrings_and_catches_real_calls(tmp_path):
+    mentions = tmp_path / "mentions.py"
+    mentions.write_text('"""This module never calls open() or read_text."""\n',
+                        encoding="utf-8")
+    assert _io_calls(mentions) == []
+
+    reads = tmp_path / "reads.py"
+    reads.write_text("import os\nos.listdir('.')\n", encoding="utf-8")
+    assert _io_calls(reads) == [".listdir()"]
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -175,6 +221,8 @@ addopts = -q
 
 ```python
 """Contoso Weekly Time Ledger Report."""
+from __future__ import annotations
+
 __version__ = "0.0.1"
 ```
 
@@ -186,8 +234,7 @@ __version__ = "0.0.1"
 """Every dataclass the engine uses. Pure stdlib — see tests/test_core_purity.py."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -223,6 +270,9 @@ git commit -m "feat: scaffold wtr package with Settings and a core-purity guard"
 
 **Interfaces:**
 - Consumes: `Settings` from Task 1.
+- **Extend the import block first.** Task 1 leaves `model.py` importing only
+  `dataclass`. This task needs `from dataclasses import dataclass, field` and
+  `from datetime import date` — add them, don't assume they're there.
 - Produces, all in `wtr.core.model`:
   - `LedgerRow(user: str, day: date, duration: float)`
   - `LeaveRecord(user: str, leave_type: str, from_date: date, to_date: date)`
