@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.spec.bak
+
+# Scraped / derived portal data — regenerable, and holds staff time & leave records.
+# Never commit these; they are inputs, not source.
+.playwright-mcp/
+/user_holidays_all*.json
+/holidays_all.json
+/contoso_users.json
+/time-ledger-review-*.csv
+/*.csv
+output/
+
+# Local machine state
+.claude/settings.local.json
+*.log
+
+# Office lock files
+~$*
+
+# OneDrive / Windows folder metadata
+desktop.ini
+Thumbs.db
+.DS_Store
