@@ -147,11 +147,13 @@ def test_core_imports_only_stdlib_and_itself():
         f"wtr/core must only import stdlib and wtr, found: {offenders}"
 
 
-def test_the_purity_guard_actually_bites(tmp_path):
+def test_core_purity_guard_catches_forbidden_imports(tmp_path):
     """A guard that can pass vacuously is worse than none. Prove it detects.
 
     Exercises the real _imported_roots + _allowed_roots path against a file
-    written outside wtr/core, so the guard can never silently rot.
+    written outside wtr/core, so the guard can never silently rot. Both this
+    test and the guard above call _allowed_roots(), so loosening the rule in
+    one place cannot leave the other passing against a stale copy.
     """
     offender = tmp_path / "forbidden_module.py"
     offender.write_text("import openpyxl\nfrom pydantic import BaseModel\n",
@@ -183,15 +185,26 @@ def test_core_does_no_file_io():
     assert offenders == {}, f"wtr/core must not touch the filesystem: {offenders}"
 
 
-def test_the_io_guard_ignores_docstrings_and_catches_real_calls(tmp_path):
+def test_io_guard_docstring_no_false_positive(tmp_path):
+    """A docstring merely mentioning open() must not trip the guard.
+
+    This is the property the AST walk exists for; the substring grep it
+    replaced failed exactly here.
+    """
     mentions = tmp_path / "mentions.py"
     mentions.write_text('"""This module never calls open() or read_text."""\n',
                         encoding="utf-8")
     assert _io_calls(mentions) == []
 
+
+def test_io_guard_detects_listdir_and_stat(tmp_path):
+    """The calls the substring grep used to miss entirely."""
     reads = tmp_path / "reads.py"
-    reads.write_text("import os\nos.listdir('.')\n", encoding="utf-8")
-    assert _io_calls(reads) == [".listdir()"]
+    reads.write_text("import os\nfrom pathlib import Path\n"
+                     "os.listdir('.')\nPath('f.txt').stat()\n", encoding="utf-8")
+    calls = _io_calls(reads)
+    assert ".listdir()" in calls
+    assert ".stat()" in calls
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
