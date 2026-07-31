@@ -4,8 +4,44 @@ import ast
 import sys
 from pathlib import Path
 
+import pytest
+
 CORE = Path(__file__).resolve().parent.parent / "wtr" / "core"
 IO_METHODS = {"open", "read_text", "write_text", "read_bytes", "write_bytes", "listdir", "stat"}
+EXPECTED_MODULES = {"model.py", "normalize.py", "calendar.py", "absence.py", "metrics.py"}
+
+
+def _core_modules() -> list[Path]:
+    """The wtr/core modules both purity guards walk.
+
+    If CORE resolved to a missing or empty directory (a Phase 3 packaging move
+    to src/, for instance) rglob("*.py") would yield nothing and both guards
+    would pass vacuously with offenders == {}. Asserting the expected modules
+    were actually found keeps a moved or renamed package from silently
+    disarming the gate the rest of the architecture rests on.
+    """
+    modules = list(CORE.rglob("*.py"))
+    found = {p.name for p in modules}
+    assert found >= EXPECTED_MODULES, (
+        f"expected core modules not found under {CORE}: "
+        f"missing {EXPECTED_MODULES - found}; guard would pass vacuously")
+    return modules
+
+
+def test_core_modules_guard_fails_loudly_when_expected_modules_are_missing(
+    tmp_path, monkeypatch,
+):
+    """Prove the vacuous-pass gap actually closes.
+
+    Point CORE at a directory that exists but holds none of the expected
+    modules (the shape a src/ packaging move would take) and confirm
+    _core_modules refuses to let the guards run against nothing.
+    """
+    empty = tmp_path / "moved_core"
+    empty.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "CORE", empty)
+    with pytest.raises(AssertionError, match="missing"):
+        _core_modules()
 
 
 def _imported_roots(path: Path) -> set[str]:
@@ -50,7 +86,7 @@ def test_core_imports_only_stdlib_and_itself():
     """Verify core imports only stdlib and wtr.* (no third-party)."""
     allowed = _allowed_roots()
     offenders = {}
-    for py in CORE.rglob("*.py"):
+    for py in _core_modules():
         imports = _imported_roots(py)
         bad = imports - allowed
         if bad:
@@ -78,7 +114,7 @@ def test_core_does_no_file_io():
     """Verify core modules do not perform filesystem I/O via AST inspection."""
     offenders = {}
 
-    for py in CORE.rglob("*.py"):
+    for py in _core_modules():
         calls = _io_calls(py)
         if calls:
             offenders[py.name] = calls
