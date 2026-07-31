@@ -141,8 +141,16 @@ def _averages_for_window(
 
     out: dict[str, float | None] = {}
     for user in usernames:
-        row = member_row(user, "", grid.get(user, {}), absences.get(user, {}),
-                         regular, settings)
+        user_hours = grid.get(user, {})
+        user_absences = absences.get(user, {})
+        if not user_hours and not user_absences:
+            # No hours AND no leave records: we have no evidence about this person
+            # for this week, which is not the same as evidence of zero. Reporting
+            # 0.0 here would make occurrence_and_average count it as a sub-threshold
+            # week and flag a new joiner for weeks before they were employed.
+            out[user] = None
+            continue
+        row = member_row(user, "", user_hours, user_absences, regular, settings)
         out[user] = row.average
     return out, list(grid_devs) + list(leave_devs)
 

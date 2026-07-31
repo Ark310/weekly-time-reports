@@ -135,7 +135,8 @@ def test_prior_week_labels_and_history_are_populated():
     oakes = next(m for m in rep.members if m.username == "oakes")
     assert oakes.history[0] == pytest.approx(20.0 / 4.86)
     assert oakes.history[1] == pytest.approx(40.0 / 4.86)
-    assert oakes.history[2] == pytest.approx(0.0)   # present on roster, no hours
+    # week -3: no hours logged and no leave record -> no evidence, not a zero
+    assert oakes.history[2] is None
 
 
 def test_selection_filters_rows_and_recomputes_rollups():
@@ -199,3 +200,35 @@ def test_settings_used_is_recorded_on_the_report():
                        calendar_entries=[], roster=ROSTER, monday=JAN26, settings=custom)
     assert rep.settings_used is custom
     assert next(m for m in rep.members if m.username == "oakes").regular_days == 5.0
+
+
+def test_uncovered_history_weeks_are_none_not_zero():
+    """A healthy current week with no history data at all must not fabricate a red flag.
+
+    Before this fix, a history week with no rows and no leave records averaged
+    0.0 (evidence of zero), which occurrence_and_average then counted as a
+    sub-threshold week -- exactly what would happen to a new joiner for every
+    week before they were employed.
+    """
+    rows = [hrs("oakes", 0, 40.0)]     # 40.0 / 4.86 ~= 8.23/day, well above the threshold
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    oakes = next(m for m in rep.members if m.username == "oakes")
+    assert oakes.history == [None, None, None]
+    assert oakes.occurrence == 0
+    assert oakes.avg_4wk is None
+
+
+def test_a_leave_record_with_no_hours_in_a_prior_window_still_averages_numerically():
+    """Employed and absent is real information; it must not collapse to N/A.
+
+    This is the boundary the fix must not cross: no hours AND no leave records
+    means no evidence, but a leave record alone is evidence enough to compute a
+    numeric average for that week.
+    """
+    leaves = [LeaveRecord("slena", "Leave", date(2026, 1, 19), date(2026, 1, 19))]  # week -1
+    rep = build_report(ledger_rows=[hrs("tremont", 0, 7.0)], leaves=leaves,
+                       calendar_entries=[], roster=ROSTER, monday=JAN26, settings=S)
+    slena = next(m for m in rep.members if m.username == "slena")
+    assert slena.history[0] is not None
+    assert slena.history[0] == pytest.approx(0.0 / 3.86)
