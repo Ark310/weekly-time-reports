@@ -21,6 +21,20 @@ def build(**kw):
     return build_report(**defaults)
 
 
+def sheet_of(report):
+    wb = Workbook()
+    wb.remove(wb.active)
+    return write_validation_sheet(wb, report)
+
+
+def find_section_header_row(ws, title: str) -> int:
+    """Find the row number of a section header by title."""
+    for row in ws.iter_rows():
+        if row[0].value == title:
+            return row[0].row
+    raise ValueError(f"Section header '{title}' not found")
+
+
 def text_of(report) -> str:
     wb = Workbook()
     wb.remove(wb.active)
@@ -32,6 +46,25 @@ def text_of(report) -> str:
 
 
 def test_the_settings_that_produced_the_sheet_are_recorded():
+    ws = sheet_of(build())
+    settings_row = find_section_header_row(ws, "Settings used")
+
+    # Verify baseline is recorded in column 1 label, column 2 value
+    baseline_row = settings_row + 1
+    assert ws.cell(row=baseline_row, column=1).value == "Regular days baseline"
+    assert ws.cell(row=baseline_row, column=2).value == 4.86
+
+    # Verify standard hours
+    standard_row = baseline_row + 1
+    assert ws.cell(row=standard_row, column=1).value == "Standard hours per day"
+    assert ws.cell(row=standard_row, column=2).value == 7.0
+
+    # Verify Team Count basis
+    team_count_row = baseline_row + 5
+    assert ws.cell(row=team_count_row, column=1).value == "Team Count basis"
+    assert ws.cell(row=team_count_row, column=2).value == "members with a numeric average"
+
+    # Also verify values exist in the flattened text (backwards compatibility)
     body = text_of(build())
     for expected in ("Regular days baseline", "4.86", "Standard hours per day", "7",
                      "Half day weight", "0.5", "Red threshold",
@@ -43,31 +76,68 @@ def test_the_settings_that_produced_the_sheet_are_recorded():
 def test_holidays_applied_are_listed_by_name_and_date():
     feb2 = date(2026, 2, 2)
     entry = CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "Offshore")
-    body = text_of(build(monday=feb2, calendar_entries=[entry],
-                         ledger_rows=[LedgerRow("oakes", feb2, 7.0)]))
-    assert "Kashmir Day" in body
-    assert "2026-02-05" in body
+    ws = sheet_of(build(monday=feb2, calendar_entries=[entry],
+                        ledger_rows=[LedgerRow("oakes", feb2, 7.0)]))
+
+    calendar_row = find_section_header_row(ws, "Calendar applied")
+    # First entry is right after the header
+    first_entry_row = calendar_row + 1
+    assert ws.cell(row=first_entry_row, column=1).value == "Holiday"
+    assert ws.cell(row=first_entry_row, column=2).value == "2026-02-05"
+    assert "Kashmir Day" in str(ws.cell(row=first_entry_row, column=3).value)
 
 
 def test_no_holidays_still_produces_an_explicit_line():
-    assert "none" in text_of(build()).lower()
+    ws = sheet_of(build())
+    calendar_row = find_section_header_row(ws, "Calendar applied")
+    # First content row after header
+    content_row = calendar_row + 1
+    assert ws.cell(row=content_row, column=1).value == "none — baseline Regular Days used unchanged"
 
 
 def test_deviations_are_listed_with_kind_subject_and_detail():
-    body = text_of(build(ledger_rows=[LedgerRow("oakes", JAN26, 7.0),
-                                      LedgerRow("nolan", JAN26, 6.0)]))
-    assert "unknown_ledger_user" in body
-    assert "nolan" in body
+    ws = sheet_of(build(ledger_rows=[LedgerRow("oakes", JAN26, 7.0),
+                                     LedgerRow("nolan", JAN26, 6.0)]))
+
+    deviations_row = find_section_header_row(ws, "Deviations and notes")
+    # Headers are right after the section title
+    header_row = deviations_row + 1
+    assert ws.cell(row=header_row, column=1).value == "Kind"
+    assert ws.cell(row=header_row, column=2).value == "Subject"
+    assert ws.cell(row=header_row, column=3).value == "Detail"
+
+    # First deviation is after headers
+    deviation_row = header_row + 1
+    assert ws.cell(row=deviation_row, column=1).value == "unknown_ledger_user"
+    assert ws.cell(row=deviation_row, column=2).value == "nolan"
+    # Detail should be populated but we just verify it exists
+    assert ws.cell(row=deviation_row, column=3).value is not None
 
 
 def test_company_wide_figures_are_recorded_for_a_filtered_run():
-    body = text_of(build(ledger_rows=[LedgerRow("oakes", JAN26, 7.0),
-                                      LedgerRow("shaymilan", JAN26, 21.0)],
-                         selected={"oakes"}))
-    assert "Company-wide" in body
-    assert "28" in body
+    ws = sheet_of(build(ledger_rows=[LedgerRow("oakes", JAN26, 7.0),
+                                     LedgerRow("shaymilan", JAN26, 21.0)],
+                        selected={"oakes"}))
+
+    company_row = find_section_header_row(ws, "Company-wide figures (before any selection)")
+    # First figure is grand total
+    total_row = company_row + 1
+    assert ws.cell(row=total_row, column=1).value == "Company-wide grand total"
+    assert ws.cell(row=total_row, column=2).value == 28.0
 
 
-def test_the_window_and_generation_stamp_appear():
-    body = text_of(build())
-    assert "2026-01-26" in body and "2026-01-31" in body
+def test_the_report_window_dates_appear():
+    ws = sheet_of(build())
+    window_row = find_section_header_row(ws, "Report window")
+
+    # From date
+    from_row = window_row + 1
+    assert ws.cell(row=from_row, column=1).value == "From"
+    assert ws.cell(row=from_row, column=2).value == "2026-01-26"
+
+    # To date
+    to_row = from_row + 1
+    assert ws.cell(row=to_row, column=1).value == "To"
+    assert ws.cell(row=to_row, column=2).value == "2026-01-31"
+
+

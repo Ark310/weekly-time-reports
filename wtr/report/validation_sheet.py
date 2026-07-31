@@ -52,6 +52,9 @@ def write_validation_sheet(workbook: Workbook, report: WeeklyReport) -> Workshee
             ws.cell(row=row, column=1, value=name)
             ws.cell(row=row, column=2, value=value)
             row += 1
+    else:
+        ws.cell(row=row, column=1, value="not recorded")
+        row += 1
     row += 1
 
     row = _section(ws, row, "Calendar applied")
@@ -73,7 +76,7 @@ def write_validation_sheet(workbook: Workbook, report: WeeklyReport) -> Workshee
     ws.cell(row=row, column=2, value=round(report.company_wide.get("grand_total", 0.0), 2))
     row += 1
     ws.cell(row=row, column=1, value="Company-wide member count")
-    ws.cell(row=row, column=2, value=report.company_wide.get("member_count", 0.0))
+    ws.cell(row=row, column=2, value=int(report.company_wide.get("member_count", 0)))
     row += 1
     ws.cell(row=row, column=1, value="Members on this sheet")
     ws.cell(row=row, column=2, value=len(report.members))
