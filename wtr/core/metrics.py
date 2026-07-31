@@ -68,6 +68,19 @@ def sunday_hours(
     ))
 
 
+def _sunday_hours_deviation(total: float, monday: date) -> Deviation | None:
+    """The 'sunday_hours' deviation for hours logged on the Sunday immediately
+    before `monday`, if any — shared by the current week and every prior
+    window so a prior week's Sunday hours cannot go missing without a trace
+    the way the current week's already do not."""
+    if total <= 0:
+        return None
+    return Deviation(
+        "sunday_hours", f"{monday - timedelta(days=1)}",
+        f"{total:.2f} hours logged on the Sunday before this Mon-Sat window; "
+        f"excluded from the six day columns by design")
+
+
 def _calendar_ignored_deviations(
     ignored: Sequence[CalendarEntry], settings: Settings,
 ) -> list[Deviation]:
@@ -156,6 +169,7 @@ def _averages_for_window(
     reg = regular_days(window, calendar_entries, settings)
     regular = reg.value
     calendar_devs = _calendar_ignored_deviations(reg.ignored, settings)
+    sunday_dev = _sunday_hours_deviation(sunday_hours(rows, window[0], alias_map), window[0])
 
     out: dict[str, float | None] = {}
     for user in usernames:
@@ -170,7 +184,8 @@ def _averages_for_window(
             continue
         row = member_row(user, "", user_hours, user_absences, regular, settings)
         out[user] = row.average
-    return out, list(grid_devs) + list(leave_devs) + calendar_devs
+    sunday_devs = [sunday_dev] if sunday_dev is not None else []
+    return out, list(grid_devs) + list(leave_devs) + calendar_devs + sunday_devs
 
 
 def build_report(
@@ -256,11 +271,9 @@ def build_report(
     deviations = list(grid_devs) + list(leave_devs) + \
         _calendar_ignored_deviations(reg.ignored, settings)
     sunday_total = sunday_hours(ledger_rows, monday, alias_map)
-    if sunday_total > 0:
-        deviations.append(Deviation(
-            "sunday_hours", f"{monday - timedelta(days=1)}",
-            f"{sunday_total:.2f} hours logged on the Sunday before this Mon-Sat window; "
-            f"excluded from the six day columns by design"))
+    current_sunday_dev = _sunday_hours_deviation(sunday_total, monday)
+    if current_sunday_dev is not None:
+        deviations.append(current_sunday_dev)
     deviations.extend(history_deviations)
 
     # --- unfiltered company figures, for context on a filtered run

@@ -194,6 +194,19 @@ def test_history_window_anomalies_are_tagged_with_their_week_label():
     assert rep.deviations.index(current_dev) < rep.deviations.index(history_dev)
 
 
+def test_prior_window_sunday_hours_are_surfaced_as_a_deviation():
+    """A prior week's Sunday hours must not vanish silently the way the current
+    week's already do not: they feed that week's average via
+    _averages_for_window, which then feeds O/P/Q and, from there, R."""
+    prior = [hrs("oakes", 0, 7.0), LedgerRow("oakes", date(2026, 1, 18), 3.5)]  # Sunday before week -1
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0)], leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S, prior_ledger_rows=prior)
+
+    dev = next(d for d in rep.deviations if d.kind == "sunday_hours" and "01-19" in d.subject)
+    assert "2026-01-18" in dev.subject
+    assert "3.50" in dev.detail
+
+
 def test_calendar_entries_ignored_reach_the_deviation_log_and_do_not_move_regular_days():
     """A location that misses the exact-match test (here, wrong case) must not
     silently keep Regular Days at baseline with nothing to explain it."""
