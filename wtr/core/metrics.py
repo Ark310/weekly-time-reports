@@ -1,0 +1,94 @@
+"""Build the report model: grid, member rows, rollups, history. Pure stdlib."""
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date, timedelta
+
+from wtr.core.absence import absent_days
+from wtr.core.model import (
+    Absence, Deviation, LedgerRow, MemberRow, Settings,
+)
+
+SUNDAY = 6
+
+
+def hours_grid(
+    rows: Iterable[LedgerRow],
+    window: Sequence[date],
+    alias_map: Mapping[str, str],
+) -> tuple[dict[str, dict[date, float]], list[Deviation]]:
+    """Sum DURATION per canonical user per date, restricted to the window.
+
+    Rows outside the window are simply not this week's business, so they are dropped
+    quietly. A row whose user is unknown to the roster IS reported — silently
+    discarding logged hours is exactly the failure mode this tool exists to prevent.
+    """
+    grid: dict[str, dict[date, float]] = {}
+    unknown: dict[str, float] = defaultdict(float)
+    in_window = set(window)
+
+    for row in rows:
+        if row.day not in in_window:
+            continue
+        user = alias_map.get((row.user or "").strip().lower())
+        if user is None:
+            unknown[row.user.strip()] += row.duration
+            continue
+        per_date = grid.setdefault(user, {})
+        per_date[row.day] = per_date.get(row.day, 0.0) + row.duration
+
+    deviations = [
+        Deviation("unknown_ledger_user", name,
+                  f"logged {total:.2f} hours in this window but is not on the roster; "
+                  f"not included in any department")
+        for name, total in sorted(unknown.items())
+    ]
+    return grid, deviations
+
+
+def sunday_hours(
+    rows: Iterable[LedgerRow], monday: date, alias_map: Mapping[str, str],
+) -> float:
+    """Hours logged on the Sunday immediately before the window.
+
+    The report is Mon-Sat by design, but the number is surfaced on the Validation
+    sheet so it is never lost without a trace.
+    """
+    sunday = monday - timedelta(days=1)
+    return float(sum(
+        r.duration for r in rows
+        if r.day == sunday and alias_map.get((r.user or "").strip().lower()) is not None
+    ))
+
+
+def member_row(
+    username: str,
+    department: str,
+    hours: Mapping[date, float],
+    absences: Mapping[date, Absence],
+    regular: float,
+    settings: Settings,
+) -> MemberRow:
+    """Columns H, I, J, K and M for one person.
+
+    Hours and absences coexist: a half day counts 0.5 even when the person logged
+    time that day, and the logged number is preserved rather than overwritten by a
+    marker. Days Reported is floored at zero, so a full week of leave yields an
+    average of N/A instead of a negative divisor.
+    """
+    total = float(sum(hours.values()))
+    absent = absent_days(absences)
+    reported = max(regular - absent, 0.0)
+    average = (total / reported) if reported > 0 else None
+    return MemberRow(
+        username=username,
+        department=department,
+        hours=dict(hours),
+        markers={day: a.label for day, a in absences.items()},
+        grand_total=total,
+        regular_days=regular,
+        absent_days=absent,
+        days_reported=reported,
+        average=average,
+    )
