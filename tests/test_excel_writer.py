@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pytest
+from openpyxl import Workbook, load_workbook
+
+from wtr.core.metrics import build_report
+from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow, RosterEntry, Settings
+from wtr.report.excel_writer import write_general_report, write_workbook
+
+S = Settings()
+JAN26 = date(2026, 1, 26)
+ROSTER = [
+    RosterEntry("oakes", "Oakes Sandoval", "Business Services"),
+    RosterEntry("shaymilan", "Shay Milan", "Business Services"),
+    RosterEntry("slena", "Tessa Lena", "SQA"),
+]
+
+
+def sample_report(**kw):
+    rows = [
+        LedgerRow("oakes", JAN26, 7.02),
+        LedgerRow("oakes", date(2026, 1, 27), 6.58),
+        LedgerRow("shaymilan", JAN26, 7.32),
+    ]
+    defaults = dict(ledger_rows=rows, leaves=[], calendar_entries=[],
+                    roster=ROSTER, monday=JAN26, settings=S)
+    defaults.update(kw)
+    return build_report(**defaults)
+
+
+def sheet_for(report):
+    wb = Workbook()
+    wb.remove(wb.active)
+    return write_general_report(wb, report)
+
+
+def test_banner_and_header_row_match_the_historical_layout():
+    ws = sheet_for(sample_report())
+    assert ws["I1"].value == "TIME OBSERVATION"
+    assert ws["O1"].value == "HOURS IN THE PAST 4 WEEKS"
+    assert ws["A2"].value == "Row Labels"
+    assert ws["H2"].value == "Grand Total"
+    assert ws["I2"].value == "Regular Days"
+    assert ws["J2"].value == "Absent days"
+    assert ws["K2"].value == "Days Reported"
+    assert ws["L2"].value == "Expected Hours"
+    assert ws["M2"].value == "Average Daily Rendered Hours"
+    assert ws["N2"].value == "Ave Daily Hour per Team"
+    assert ws["R2"].value == "Occurrence in the past 4 weeks"
+    assert ws["S2"].value == "Ave in the past 4 weeks"
+    assert ws["T2"].value == "Team Count"
+
+
+def test_the_six_date_columns_are_real_dates_mon_to_sat():
+    ws = sheet_for(sample_report())
+    values = [ws.cell(row=2, column=c).value for c in range(2, 8)]
+    assert values[0].date() == JAN26
+    assert values[-1].date() == date(2026, 1, 31)
+    assert ws["B2"].number_format == "mm-dd-yy"
+
+
+def test_prior_week_labels_land_in_o_p_q():
+    ws = sheet_for(sample_report())
+    assert ws["O2"].value == "01-19 to 01-24"
+    assert ws["P2"].value == "01-12 to 01-17"
+    assert ws["Q2"].value == "01-05 to 01-10"
+
+
+def test_department_rows_are_bold_and_members_follow():
+    ws = sheet_for(sample_report())
+    assert ws["A3"].value == "Business Services"
+    assert ws["A3"].font.bold is True
+    assert ws["A4"].value == "oakes"
+    assert ws["A4"].font.bold in (False, None)
+    assert ws["A5"].value == "shaymilan"
+
+
+def test_member_rows_carry_live_formulas_not_values():
+    ws = sheet_for(sample_report())
+    assert ws["K4"].value == "=I4-J4"
+    assert ws["L4"].value == "=K4*7"
+    assert ws["M4"].value == "=H4/K4"
+
+
+def test_absent_days_is_a_computed_value_not_a_countif():
+    """Column J is derived from dated leave records. The COUNTIF is the bug we removed."""
+    leaves = [LeaveRecord("oakes", "Half Day", date(2026, 1, 31), date(2026, 1, 31))]
+    ws = sheet_for(sample_report(leaves=leaves))
+    assert ws["J4"].value == pytest.approx(0.5)
+    assert not str(ws["J4"].value).startswith("=")
+
+
+def test_team_count_is_a_count_over_exactly_the_member_rows():
+    ws = sheet_for(sample_report())
+    assert ws["T3"].value == "=COUNT(M4:M5)"
+
+
+def test_department_average_divides_by_team_count_not_a_hardcoded_number():
+    ws = sheet_for(sample_report())
+    assert ws["M3"].value == "=SUM(M4:M5)"
+    assert ws["N3"].value == "=M3/T3"
+
+
+def test_the_sum_range_covers_every_member_row():
+    """The legacy sheet's SUM(M25:M40) missed Development's 17th member.
+
+    One department only, so the row numbers are fully determined: header on row 2,
+    department on row 3, five members on rows 4-8, Grand Total on row 9.
+    """
+    roster = [
+        RosterEntry("oakes", "Oakes Sandoval", "Business Services"),
+        RosterEntry("shaymilan", "Shay Milan", "Business Services"),
+    ] + [RosterEntry(f"dev{i}", f"Dev {i}", "Business Services") for i in range(3)]
+    ws = sheet_for(sample_report(roster=roster))
+
+    assert ws["A3"].value == "Business Services"
+    assert [ws.cell(row=r, column=1).value for r in range(4, 9)] == \
+        ["dev0", "dev1", "dev2", "oakes", "shaymilan"]
+    assert ws["M3"].value == "=SUM(M4:M8)"
+    assert ws["T3"].value == "=COUNT(M4:M8)"
+    assert ws["A9"].value == "Grand Total"
+
+
+def test_a_leave_marker_is_written_when_no_hours_were_logged():
+    leaves = [LeaveRecord("oakes", "Leave", date(2026, 1, 29), date(2026, 1, 29))]
+    ws = sheet_for(sample_report(leaves=leaves))
+    cell = ws["E4"]                      # Thu 29 Jan, oakes
+    assert cell.value == "ON LEAVE"
+    assert cell.fill.start_color.rgb == "FFFFEB9C"
+
+
+def test_hours_are_kept_and_the_marker_moves_to_a_note_when_both_exist():
+    """This is what makes the day columns reconcile to the Grand Total."""
+    rows = [LedgerRow("oakes", JAN26, 4.0), LedgerRow("shaymilan", JAN26, 7.32)]
+    leaves = [LeaveRecord("oakes", "Half Day", JAN26, JAN26)]
+    ws = sheet_for(sample_report(ledger_rows=rows, leaves=leaves))
+    cell = ws["B4"]
+    assert cell.value == pytest.approx(4.0)          # number preserved
+    assert cell.fill.start_color.rgb == "FFFFEB9C"   # still visibly a half day
+    assert cell.comment is not None
+    assert "HALF DAY" in cell.comment.text
+
+
+def test_an_na_average_is_written_as_text_not_a_formula():
+    leaves = [LeaveRecord("slena", "Leave", JAN26, date(2026, 1, 31))]
+    ws = sheet_for(sample_report(leaves=leaves))
+    row = next(r for r in range(3, 12) if ws.cell(row=r, column=1).value == "slena")
+    assert ws.cell(row=row, column=13).value == "N/A"
+
+
+def test_occurrence_is_blank_at_zero_and_s_only_appears_when_r_is_positive():
+    """A healthy current week with no history data must leave R blank and S empty.
+
+    oakes: 5 x 7.5 = 37.5 hours over 4.86 regular days = 7.72/day, above the 7.0
+    threshold; history windows have no data so they are N/A and excluded from R.
+    """
+    rows = [LedgerRow("oakes", JAN26 + timedelta(days=i), 7.5) for i in range(5)]
+    ws = sheet_for(sample_report(ledger_rows=rows))
+    assert ws["R4"].value is None
+    assert ws["S4"].value is None
+
+
+def test_conditional_formatting_is_attached_for_m_oq_and_r():
+    ws = sheet_for(sample_report())
+    ranges = {str(r.sqref) for r in ws.conditional_formatting}
+    assert any("M" in r for r in ranges)
+    assert any("O" in r and "Q" in r for r in ranges)
+    assert any(r.startswith("R") for r in ranges)
+
+
+def test_grand_total_row_closes_the_sheet():
+    ws = sheet_for(sample_report())
+    labels = [ws.cell(row=r, column=1).value for r in range(3, ws.max_row + 1)]
+    assert labels[-1] == "Grand Total"
+    assert ws.cell(row=ws.max_row, column=1).font.bold is True
+
+
+def test_write_workbook_produces_the_three_expected_sheets(tmp_path):
+    out = write_workbook(sample_report(), tmp_path / "wtr.xlsx",
+                         raw_records=[{"UserName": "oakes", "DURATION": "7.02",
+                                       "TASK_DATE": "2026-01-26T00:00:00"}])
+    assert out.exists()
+    wb = load_workbook(out)
+    assert wb.sheetnames == ["General Report", "export", "Validation"]
+    assert wb["export"]["A1"].value == "UserName"
+
+
+def test_write_workbook_omits_the_export_sheet_when_no_raw_rows_are_supplied(tmp_path):
+    out = write_workbook(sample_report(), tmp_path / "wtr2.xlsx")
+    wb = load_workbook(out)
+    assert wb.sheetnames == ["General Report", "Validation"]

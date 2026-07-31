@@ -1,0 +1,245 @@
+"""Render a WeeklyReport to xlsx.
+
+Columns K, L, M, N and T are emitted as LIVE Excel formulas so the logic is auditable
+inside the workbook. Column J is emitted as a value: it is derived from dated leave
+records, which is precisely the fix for the COUNTIF that never matched "HALF DAYS".
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.comments import Comment
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
+
+from wtr.core.model import MemberRow, WeeklyReport
+from wtr.report import brand
+from wtr.report.validation_sheet import write_validation_sheet
+
+SHEET_NAME = "General Report"
+NA = "N/A"
+
+HEADERS = (
+    "Regular Days", "Absent days", "Days Reported", "Expected Hours",
+    "Average Daily Rendered Hours", "Ave Daily Hour per Team",
+)
+FIRST_DATE_COL = 2      # B
+TOTAL_COL = 8           # H
+I_COL = 9               # I  Regular Days
+J_COL = 10              # J  Absent days
+M_COL = 13              # M  Average
+N_COL = 14              # N  Ave Daily Hour per Team
+O_COL = 15              # O  first history column
+R_COL = 18              # R  Occurrence
+S_COL = 19              # S  Ave in the past 4 weeks
+T_COL = 20              # T  Team Count
+HEADER_ROW = 2
+COL_WIDTHS = {"A": 18, "H": 11, "I": 12, "J": 11, "K": 13, "L": 14,
+              "M": 15, "N": 15, "O": 15, "P": 15, "Q": 15, "R": 16, "S": 15, "T": 11}
+
+
+def _write_banner_and_headers(ws: Worksheet, report: WeeklyReport) -> None:
+    ws.cell(row=1, column=I_COL, value="TIME OBSERVATION").font = brand.BOLD
+    ws.cell(row=1, column=O_COL, value="HOURS IN THE PAST 4 WEEKS").font = brand.BOLD
+
+    label = ws.cell(row=HEADER_ROW, column=1, value="Row Labels")
+    label.font = brand.HEADER_FONT
+    label.fill = brand.HEADER_FILL
+
+    for offset, day in enumerate(report.window):
+        cell = ws.cell(row=HEADER_ROW, column=FIRST_DATE_COL + offset,
+                       value=datetime(day.year, day.month, day.day))
+        cell.number_format = brand.DATE_FORMAT
+        cell.font = brand.HEADER_FONT
+        cell.fill = brand.HEADER_FILL
+
+    total = ws.cell(row=HEADER_ROW, column=TOTAL_COL, value="Grand Total")
+    total.font = brand.HEADER_FONT
+    total.fill = brand.HEADER_FILL
+
+    for offset, text in enumerate(HEADERS):
+        ws.cell(row=HEADER_ROW, column=I_COL + offset, value=text).font = brand.BOLD
+
+    for offset in range(3):
+        text = report.prior_week_labels[offset] if offset < len(report.prior_week_labels) else ""
+        ws.cell(row=HEADER_ROW, column=O_COL + offset, value=text).font = brand.BOLD
+
+    ws.cell(row=HEADER_ROW, column=R_COL,
+            value="Occurrence in the past 4 weeks").font = brand.BOLD
+    ws.cell(row=HEADER_ROW, column=S_COL,
+            value="Ave in the past 4 weeks").font = brand.BOLD
+    ws.cell(row=HEADER_ROW, column=T_COL, value="Team Count").font = brand.BOLD
+
+
+def _write_member(ws: Worksheet, row: int, member: MemberRow,
+                  window: Sequence, standard_hours: float) -> None:
+    ws.cell(row=row, column=1, value=member.username)
+
+    for offset, day in enumerate(window):
+        col = FIRST_DATE_COL + offset
+        hours = member.hours.get(day)
+        marker = member.markers.get(day)
+        cell = ws.cell(row=row, column=col)
+
+        if hours is not None:
+            cell.value = round(hours, 2)
+            cell.number_format = brand.HOURS_FORMAT
+            if marker:
+                # Keep the number, keep the signal: the day columns must still add
+                # up to the Grand Total, which the legacy sheet could not manage.
+                cell.fill = brand.LEAVE_FILL
+                cell.font = brand.LEAVE_FONT
+                cell.comment = Comment(f"{marker} recorded on this date", "WTR")
+        elif marker:
+            cell.value = marker
+            cell.fill = brand.LEAVE_FILL
+            cell.font = brand.LEAVE_FONT
+
+    ws.cell(row=row, column=TOTAL_COL, value=round(member.grand_total, 2)) \
+        .number_format = brand.HOURS_FORMAT
+    ws.cell(row=row, column=I_COL, value=round(member.regular_days, 2))
+    ws.cell(row=row, column=J_COL, value=round(member.absent_days, 2))
+    ws.cell(row=row, column=11, value=f"=I{row}-J{row}")                    # K
+    ws.cell(row=row, column=12, value=f"=K{row}*{_num(standard_hours)}")    # L
+
+    average = ws.cell(row=row, column=M_COL)
+    if member.average is None:
+        average.value = NA
+    else:
+        average.value = f"=H{row}/K{row}"
+        average.number_format = brand.HOURS_FORMAT
+
+    for offset, value in enumerate(member.history[:3]):
+        cell = ws.cell(row=row, column=O_COL + offset)
+        cell.value = NA if value is None else round(value, 4)
+        if value is not None:
+            cell.number_format = brand.HOURS_FORMAT
+
+    if member.occurrence > 0:                       # blank at zero, matching the samples
+        ws.cell(row=row, column=R_COL, value=member.occurrence)
+    if member.avg_4wk is not None:                  # populated only when R > 0
+        ws.cell(row=row, column=S_COL, value=round(member.avg_4wk, 4)) \
+            .number_format = brand.HOURS_FORMAT
+
+
+def _num(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
+    ws = workbook.create_sheet(SHEET_NAME)
+    _write_banner_and_headers(ws, report)
+    settings = report.settings_used
+    standard_hours = settings.standard_hours if settings else 7.0
+    threshold = settings.red_threshold if settings else 7.0
+
+    row = HEADER_ROW + 1
+    member_ranges: list[tuple[int, int]] = []      # (first_member_row, last_member_row)
+
+    for dept in report.departments:
+        dept_row = row
+        cell = ws.cell(row=dept_row, column=1, value=dept.name)
+        cell.font = brand.BOLD
+        for offset, day in enumerate(report.window):
+            if day in dept.hours:
+                c = ws.cell(row=dept_row, column=FIRST_DATE_COL + offset,
+                            value=round(dept.hours[day], 2))
+                c.font = brand.BOLD
+                c.number_format = brand.HOURS_FORMAT
+        t = ws.cell(row=dept_row, column=TOTAL_COL, value=round(dept.grand_total, 2))
+        t.font = brand.BOLD
+        t.number_format = brand.HOURS_FORMAT
+
+        row += 1
+        first_member = row
+        for member in dept.members:
+            _write_member(ws, row, member, report.window, standard_hours)
+            row += 1
+        last_member = row - 1
+
+        if last_member >= first_member:
+            # SUM and COUNT over EXACTLY the member rows — the legacy sheet's
+            # SUM(M25:M40) stopped one row short of Development's 17th member.
+            span = f"M{first_member}:M{last_member}"
+            ws.cell(row=dept_row, column=M_COL, value=f"=SUM({span})").font = brand.BOLD
+            ws.cell(row=dept_row, column=N_COL,
+                    value=f"=M{dept_row}/T{dept_row}").font = brand.BOLD
+            ws.cell(row=dept_row, column=T_COL, value=f"=COUNT({span})")
+            member_ranges.append((first_member, last_member))
+
+    # --- Grand Total
+    total_row = row
+    ws.cell(row=total_row, column=1, value="Grand Total").font = brand.BOLD
+    for offset, day in enumerate(report.window):
+        value = sum(d.hours.get(day, 0.0) for d in report.departments)
+        if value:
+            c = ws.cell(row=total_row, column=FIRST_DATE_COL + offset, value=round(value, 2))
+            c.font = brand.BOLD
+            c.number_format = brand.HOURS_FORMAT
+    g = ws.cell(row=total_row, column=TOTAL_COL, value=round(report.grand_total, 2))
+    g.font = brand.BOLD
+    g.number_format = brand.HOURS_FORMAT
+    if member_ranges:
+        parts = ",".join(f"K{a}:K{b}" for a, b in member_ranges)
+        ws.cell(row=total_row, column=11, value=f"=SUM({parts})").font = brand.BOLD
+        parts_l = ",".join(f"L{a}:L{b}" for a, b in member_ranges)
+        ws.cell(row=total_row, column=12, value=f"=SUM({parts_l})").font = brand.BOLD
+        parts_m = ",".join(f"M{a}:M{b}" for a, b in member_ranges)
+        ws.cell(row=total_row, column=M_COL, value=f"=AVERAGE({parts_m})").font = brand.BOLD
+        parts_t = ",".join(f"T{a}" for a, _ in member_ranges)
+        ws.cell(row=total_row, column=T_COL, value=f"=SUM({_dept_rows(member_ranges)})")
+
+    # --- conditional formatting
+    for first, last in member_ranges:
+        ws.conditional_formatting.add(f"M{first}:M{last}", brand.red_rule(threshold))
+        ws.conditional_formatting.add(
+            f"{get_column_letter(O_COL)}{first}:{get_column_letter(O_COL + 2)}{last}",
+            brand.red_rule(threshold))
+    if member_ranges:
+        r_range = f"R{HEADER_ROW + 1}:R{total_row}"
+        ws.conditional_formatting.add(r_range, brand.strong_red_rule(2))
+        ws.conditional_formatting.add(r_range, brand.amber_rule(1))
+
+    for column, width in COL_WIDTHS.items():
+        ws.column_dimensions[column].width = width
+    ws.freeze_panes = ws.cell(row=HEADER_ROW + 1, column=2)
+    return ws
+
+
+def _dept_rows(member_ranges: Sequence[tuple[int, int]]) -> str:
+    """T cells of each department row: the row immediately above each member block."""
+    return ",".join(f"T{first - 1}" for first, _ in member_ranges)
+
+
+def _write_export_sheet(workbook: Workbook, records: Sequence[Mapping[str, object]]) -> None:
+    ws = workbook.create_sheet("export")
+    headers = list(records[0].keys())
+    ws.append(headers)
+    for record in records:
+        ws.append([record.get(h) for h in headers])
+
+
+def write_workbook(
+    report: WeeklyReport,
+    path: str | Path,
+    *,
+    raw_records: Iterable[Mapping[str, object]] | None = None,
+) -> Path:
+    """Write the workbook. Sheet order: General Report, export (if any), Validation."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    write_general_report(workbook, report)
+
+    records = list(raw_records) if raw_records is not None else []
+    if records:
+        _write_export_sheet(workbook, records)
+
+    write_validation_sheet(workbook, report)
+    workbook.save(target)
+    return target
