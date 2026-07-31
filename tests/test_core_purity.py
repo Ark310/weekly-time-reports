@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parent.parent / "wtr" / "core"
+IO_METHODS = {"open", "read_text", "write_text", "read_bytes", "write_bytes", "listdir", "stat"}
 
 
 def _imported_roots(path: Path) -> set[str]:
@@ -18,9 +19,18 @@ def _imported_roots(path: Path) -> set[str]:
     return roots
 
 
+def _allowed_roots() -> set[str]:
+    """Real stdlib, plus our own package. NOT a blocklist.
+
+    A blocklist of known-bad names passes silently for anything not on it —
+    pydantic, attrs, boto3, subprocess. Ten later tasks trust this gate, so it
+    must assert what the architecture actually requires.
+    """
+    return set(sys.stdlib_module_names) | {"wtr"}
+
+
 def _io_calls(path: Path) -> list[str]:
     """Extract filesystem I/O calls from a Python module's AST."""
-    IO_METHODS = {"open", "read_text", "write_text", "read_bytes", "write_bytes", "listdir", "stat"}
     tree = ast.parse(path.read_text(encoding="utf-8"))
     io_calls = []
 
@@ -38,7 +48,7 @@ def _io_calls(path: Path) -> list[str]:
 
 def test_core_imports_only_stdlib_and_itself():
     """Verify core imports only stdlib and wtr.* (no third-party)."""
-    allowed = sys.stdlib_module_names | {"wtr"}
+    allowed = _allowed_roots()
     offenders = {}
     for py in CORE.rglob("*.py"):
         imports = _imported_roots(py)
@@ -50,15 +60,18 @@ def test_core_imports_only_stdlib_and_itself():
 
 def test_core_purity_guard_catches_forbidden_imports(tmp_path):
     """Verify the stdlib guard actually catches non-stdlib imports."""
-    test_file = tmp_path / "test_forbidden.py"
-    test_file.write_text("import openpyxl\n")
+    offender = tmp_path / "test_forbidden.py"
+    offender.write_text(
+        "import openpyxl\nfrom pydantic import BaseModel\n",
+        encoding="utf-8"
+    )
 
-    imports = _imported_roots(test_file)
+    imports = _imported_roots(offender)
     assert "openpyxl" in imports
+    assert "pydantic" in imports
 
-    allowed = sys.stdlib_module_names | {"wtr"}
-    bad = imports - allowed
-    assert bad == {"openpyxl"}, f"Guard should detect openpyxl as forbidden, got: {bad}"
+    bad = imports - _allowed_roots()
+    assert bad == {"openpyxl", "pydantic"}, f"Guard should detect both, got: {bad}"
 
 
 def test_core_does_no_file_io():
@@ -81,7 +94,8 @@ def test_io_guard_docstring_no_false_positive(tmp_path):
         'Uses open() and read_text() internally.\n'
         '"""\n\n'
         'def dummy():\n'
-        '    pass\n'
+        '    pass\n',
+        encoding="utf-8"
     )
 
     calls = _io_calls(test_file)
@@ -92,12 +106,11 @@ def test_io_guard_detects_listdir_and_stat(tmp_path):
     """Verify the guard detects os.listdir() and Path.stat() calls."""
     test_file = tmp_path / "test_io_calls.py"
     test_file.write_text(
-        """import os
-from pathlib import Path
-
-result = os.listdir('.')
-stat_info = Path('file.txt').stat()
-"""
+        "import os\n"
+        "from pathlib import Path\n\n"
+        "result = os.listdir('.')\n"
+        "stat_info = Path('f.txt').stat()\n",
+        encoding="utf-8"
     )
 
     calls = _io_calls(test_file)
