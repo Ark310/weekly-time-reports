@@ -25,3 +25,17 @@ def test_conditional_rules_target_the_expected_comparisons():
 def test_thresholds_render_without_trailing_noise():
     assert brand.red_rule(7).formula == ["7"]
     assert brand.red_rule(7.5).formula == ["7.5"]
+
+
+def test_strong_red_rule_outranks_amber_regardless_of_add_order():
+    """R=3 must render strong red, not amber. That must not depend on which of
+    the two rules gets added to the sheet first: stopIfTrue alone does not
+    protect a rule that ends up on the wrong side of an accidental swap, since
+    Excel resolves two simultaneously-true rules by priority number. Both are
+    pinned explicitly here."""
+    strong = brand.strong_red_rule(2)
+    amber = brand.amber_rule(1)
+    assert strong.stopIfTrue is True
+    assert strong.priority == 1
+    assert amber.priority == 2
+    assert strong.priority < amber.priority

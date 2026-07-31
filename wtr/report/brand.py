@@ -41,12 +41,32 @@ def red_rule(threshold: float) -> CellIsRule:
 
 
 def amber_rule(band: int) -> CellIsRule:
-    """Occurrence above the first band."""
-    return CellIsRule(operator="greaterThan", formula=[_num(band)],
+    """Occurrence above the first band.
+
+    priority=2: lower precedence than strong_red_rule(), pinned explicitly so
+    it does not depend on which of the two is add()-ed to the sheet first.
+    """
+    rule = CellIsRule(operator="greaterThan", formula=[_num(band)],
                       fill=_AMBER_FILL, font=_AMBER_FONT)
+    rule.priority = 2
+    return rule
 
 
 def strong_red_rule(band: int) -> CellIsRule:
-    """Occurrence above the second band — the escalation signal."""
-    return CellIsRule(operator="greaterThan", formula=[_num(band)],
-                      fill=_STRONG_FILL, font=_STRONG_FONT)
+    """Occurrence above the second band — the escalation signal.
+
+    R=3 must always render strong red, never amber, regardless of the order
+    excel_writer.py adds this and amber_rule() to the sheet. Two things pin
+    that, deliberately redundant:
+      * stopIfTrue=True, so once this rule matches, amber_rule() is not
+        evaluated for that cell at all.
+      * priority=1, set explicitly rather than left to whichever add() call
+        happens first — Excel resolves two simultaneously-true rules with
+        conflicting formats by priority number, not by which one has
+        stopIfTrue, so stopIfTrue alone does not protect a rule that ends up
+        on the wrong side of an accidental reorder.
+    """
+    rule = CellIsRule(operator="greaterThan", formula=[_num(band)],
+                      fill=_STRONG_FILL, font=_STRONG_FONT, stopIfTrue=True)
+    rule.priority = 1
+    return rule

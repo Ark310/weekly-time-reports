@@ -194,6 +194,25 @@ def test_conditional_formatting_is_attached_for_m_oq_and_r():
     assert any(r.startswith("R") for r in ranges)
 
 
+def test_the_r_range_escalation_rule_outranks_amber_by_pinned_priority():
+    """Regression: the R-range rules used to be told apart only by 'a range
+    starting with R exists', which passes whether strong red or amber ends up
+    on top. Pin down which operator, formula and fill sit at which priority."""
+    ws = sheet_for(sample_report())
+    cf = next(c for c in ws.conditional_formatting if str(c.sqref).startswith("R"))
+    rules = sorted(cf.rules, key=lambda r: r.priority)
+    assert len(rules) == 2
+
+    strong, amber = rules
+    assert strong.priority < amber.priority
+    assert strong.operator == "greaterThan" and strong.formula == ["2"]
+    assert strong.stopIfTrue is True
+    assert strong.dxf.fill.fgColor.rgb == "FFFF8A8A"
+
+    assert amber.operator == "greaterThan" and amber.formula == ["1"]
+    assert amber.dxf.fill.fgColor.rgb == "FFFFEB9C"
+
+
 def test_grand_total_row_closes_the_sheet():
     ws = sheet_for(sample_report())
     labels = [ws.cell(row=r, column=1).value for r in range(3, ws.max_row + 1)]
