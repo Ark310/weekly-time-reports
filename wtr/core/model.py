@@ -1,7 +1,8 @@
 """Every dataclass the engine uses. Pure stdlib — see tests/test_core_purity.py."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 
 
 @dataclass(frozen=True)
@@ -13,3 +14,129 @@ class Settings:
     half_day_weight: float = 0.5
     red_threshold: float = 7.0
     holiday_locations: frozenset[str] = frozenset({"Offshore", "Karachi"})
+
+
+# --------------------------------------------------------------------------- inputs
+
+@dataclass(frozen=True)
+class LedgerRow:
+    """One time entry. `day` is already parsed from the portal's raw ISO string."""
+
+    user: str
+    day: date
+    duration: float
+
+
+@dataclass(frozen=True)
+class LeaveRecord:
+    """A User Holidays row. There is no status field on the portal — every record counts."""
+
+    user: str
+    leave_type: str          # "Leave" | "Half Day" | "Sick"
+    from_date: date
+    to_date: date            # inclusive
+
+
+@dataclass(frozen=True)
+class CalendarEntry:
+    """A Holidays & Overtime row."""
+
+    name: str
+    entry_type: str          # "Holiday" | "Working Day"
+    day: date
+    location: str            # "Offshore" | "Onshore" | "Karachi"
+
+
+@dataclass(frozen=True)
+class RosterEntry:
+    username: str
+    display_name: str
+    department: str
+    aliases: tuple[str, ...] = ()
+    included: bool = True
+
+
+@dataclass(frozen=True)
+class Absence:
+    """One resolved absence on one date."""
+
+    weight: float            # 1.0 full day, 0.5 half day
+    label: str               # "ON LEAVE" | "HALF DAY" | "SICK"
+
+
+@dataclass(frozen=True)
+class Deviation:
+    """Anything the operator must see. Never swallow one of these."""
+
+    kind: str                # e.g. "unknown_user", "bad_duration", "sunday_hours"
+    subject: str
+    detail: str
+
+
+# --------------------------------------------------------------------------- output
+
+@dataclass
+class MemberRow:
+    username: str
+    department: str
+    hours: dict[date, float]              # only dates with logged hours
+    markers: dict[date, str]              # date -> "ON LEAVE" | "HALF DAY" | "SICK"
+    grand_total: float                    # column H
+    regular_days: float                   # column I
+    absent_days: float                    # column J
+    days_reported: float                  # column K
+    average: float | None                 # column M; None renders as "N/A"
+    history: list[float | None] = field(default_factory=list)   # columns O, P, Q
+    occurrence: int = 0                                          # column R
+    avg_4wk: float | None = None                                 # column S
+
+    @property
+    def is_reporting(self) -> bool:
+        """True when this member has a numeric average.
+
+        This is exactly the predicate TeamCount uses, and it reproduces the legacy
+        divisors: SQA's 14 is 15 members minus slena, whose average is N/A.
+        """
+        return self.average is not None
+
+
+@dataclass
+class DeptRow:
+    name: str
+    hours: dict[date, float]
+    grand_total: float
+    members: list[MemberRow]
+
+    @property
+    def team_count(self) -> int:
+        return sum(1 for m in self.members if m.is_reporting)
+
+    @property
+    def average_sum(self) -> float:
+        """Sum of members' numeric averages — a sum of averages, matching legacy."""
+        return sum(m.average for m in self.members if m.average is not None)
+
+    @property
+    def per_head_average(self) -> float | None:
+        return self.average_sum / self.team_count if self.team_count else None
+
+
+@dataclass
+class WeeklyReport:
+    window: list[date]                    # six dates, Mon..Sat
+    departments: list[DeptRow]
+    settings_used: Settings | None
+    holidays_applied: list[CalendarEntry] = field(default_factory=list)
+    working_days_applied: list[CalendarEntry] = field(default_factory=list)
+    deviations: list[Deviation] = field(default_factory=list)
+    prior_week_labels: list[str] = field(default_factory=list)
+    sunday_hours_excluded: float = 0.0
+    company_wide: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def members(self) -> list[MemberRow]:
+        return [m for d in self.departments for m in d.members]
+
+    @property
+    def grand_total(self) -> float:
+        return sum(d.grand_total for d in self.departments)

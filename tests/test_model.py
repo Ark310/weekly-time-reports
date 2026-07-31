@@ -26,3 +26,45 @@ def test_settings_overrides_are_honoured():
     assert s.regular_days_baseline == 5.0
     assert s.standard_hours == 8.0
     assert s.half_day_weight == 0.5
+
+
+from datetime import date
+
+from wtr.core.model import (
+    Absence, CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow,
+    MemberRow, RosterEntry, WeeklyReport,
+)
+
+
+def _member(username="x", average=7.5, department="SQA") -> MemberRow:
+    return MemberRow(
+        username=username, department=department, hours={}, markers={},
+        grand_total=0.0, regular_days=4.86, absent_days=0.0,
+        days_reported=4.86, average=average,
+    )
+
+
+def test_inputs_construct_with_expected_fields():
+    assert LedgerRow(user="moretti", day=date(2026, 1, 26), duration=7.07).duration == 7.07
+    assert LeaveRecord("quinlan", "Leave", date(2026, 7, 27), date(2026, 8, 7)).leave_type == "Leave"
+    assert CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "Offshore").location == "Offshore"
+    r = RosterEntry("A.Patel", "Duarte Patel", "CSQA", aliases=("Duarte.Patel",))
+    assert r.included is True and r.aliases == ("Duarte.Patel",)
+    assert Absence(0.5, "HALF DAY").weight == 0.5
+    assert Deviation("unknown_user", "nolan", "not on roster").kind == "unknown_user"
+
+
+def test_is_reporting_tracks_a_numeric_average():
+    assert _member(average=7.5).is_reporting is True
+    assert _member(average=0.0).is_reporting is True     # zero hours is still reporting
+    assert _member(average=None).is_reporting is False   # N/A -> excluded from TeamCount
+
+
+def test_report_model_holds_departments_and_window():
+    window = [date(2026, 1, d) for d in range(26, 32)]
+    dept = DeptRow(name="SQA", hours={}, grand_total=0.0, members=[_member()])
+    rep = WeeklyReport(window=window, departments=[dept], settings_used=None)
+    assert len(rep.window) == 6
+    assert rep.departments[0].members[0].username == "x"
+    assert rep.deviations == []
+    assert rep.prior_week_labels == []
