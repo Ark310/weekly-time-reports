@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from wtr.core.metrics import build_report, occurrence_and_average
+from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow, RosterEntry, Settings
+
+S = Settings()
+JAN26 = date(2026, 1, 26)
+ROSTER = [
+    RosterEntry("oakes", "Oakes Sandoval", "Business Services"),
+    RosterEntry("shaymilan", "Shay Milan", "Business Services"),
+    RosterEntry("slena", "Tessa Lena", "SQA"),
+    RosterEntry("tremont", "Tremont Eastwood", "SQA"),
+    RosterEntry("wynn", "Wynn Riley", "Management", included=False),
+]
+
+
+def hrs(user, day_offset, amount, monday=JAN26):
+    return LedgerRow(user, date.fromordinal(monday.toordinal() + day_offset), amount)
+
+
+# ----------------------------------------------------------------- occurrence / S
+
+def test_occurrence_counts_weeks_below_the_threshold():
+    r, s = occurrence_and_average(6.0, [6.5, 8.0, 9.0], S)
+    assert r == 2
+    assert s == pytest.approx((6.0 + 6.5 + 8.0 + 9.0) / 4)
+
+
+def test_occurrence_is_zero_and_s_is_none_when_nothing_is_below():
+    r, s = occurrence_and_average(7.5, [7.1, 8.0, 9.0], S)
+    assert r == 0
+    assert s is None          # column S is populated only when R > 0
+
+
+def test_exactly_seven_is_not_below_seven():
+    r, _ = occurrence_and_average(7.0, [7.0, 7.0, 7.0], S)
+    assert r == 0
+
+
+def test_na_entries_are_ignored_by_both_r_and_s():
+    """slena: M is N/A, and one prior week is N/A too."""
+    r, s = occurrence_and_average(None, [7.6, None, 9.0], S)
+    assert r == 0
+    assert s is None
+    r2, s2 = occurrence_and_average(None, [6.0, None, 9.0], S)
+    assert r2 == 1
+    assert s2 == pytest.approx((6.0 + 9.0) / 2)
+
+
+def test_all_four_weeks_below_threshold_gives_four():
+    r, _ = occurrence_and_average(6.1, [6.9, 6.9, 2.7], S)
+    assert r == 4
+
+
+# ----------------------------------------------------------------- build_report
+
+def test_build_report_groups_by_department_and_sorts_predictably():
+    rows = [hrs("oakes", 0, 7.0), hrs("shaymilan", 0, 7.0), hrs("tremont", 0, 7.0)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    assert [d.name for d in rep.departments] == ["Business Services", "SQA"]
+    assert [m.username for m in rep.departments[0].members] == ["oakes", "shaymilan"]
+    assert len(rep.window) == 6
+
+
+def test_excluded_roster_members_never_appear():
+    rows = [hrs("oakes", 0, 7.0), hrs("wynn", 0, 8.0)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    assert "Management" not in [d.name for d in rep.departments]
+    assert "wynn" not in [m.username for m in rep.members]
+
+
+def test_a_member_with_no_hours_still_gets_a_row():
+    """slena logged nothing all week; only the roster can put him on the sheet."""
+    rep = build_report(ledger_rows=[hrs("tremont", 0, 7.0)], leaves=[],
+                       calendar_entries=[], roster=ROSTER, monday=JAN26, settings=S)
+    sqa = next(d for d in rep.departments if d.name == "SQA")
+    assert sorted(m.username for m in sqa.members) == ["slena", "tremont"]
+
+
+def test_department_and_grand_totals_are_sums_of_their_children():
+    rows = [hrs("oakes", 0, 7.02), hrs("oakes", 1, 6.58),
+            hrs("shaymilan", 0, 7.32), hrs("tremont", 0, 7.26)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    bs = next(d for d in rep.departments if d.name == "Business Services")
+    assert bs.grand_total == pytest.approx(7.02 + 6.58 + 7.32)
+    assert bs.hours[JAN26] == pytest.approx(7.02 + 7.32)
+    assert rep.grand_total == pytest.approx(7.02 + 6.58 + 7.32 + 7.26)
+
+
+def test_team_count_excludes_members_whose_average_is_na():
+    """SQA's legacy divisor of 14 was 15 members minus slena, whose M is N/A."""
+    leaves = [LeaveRecord("slena", "Leave", JAN26, date(2026, 1, 30))]
+    rep = build_report(ledger_rows=[hrs("tremont", 0, 7.0)], leaves=leaves,
+                       calendar_entries=[], roster=ROSTER, monday=JAN26, settings=S)
+    sqa = next(d for d in rep.departments if d.name == "SQA")
+    assert sqa.team_count == 1
+    assert sqa.per_head_average == pytest.approx(sqa.average_sum / 1)
+
+
+def test_per_head_average_is_the_sum_of_member_averages_over_team_count():
+    rows = [hrs("oakes", 0, 7.0), hrs("shaymilan", 0, 14.0)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    bs = next(d for d in rep.departments if d.name == "Business Services")
+    expected_sum = 7.0 / 4.86 + 14.0 / 4.86
+    assert bs.average_sum == pytest.approx(expected_sum)
+    assert bs.per_head_average == pytest.approx(expected_sum / 2)
+
+
+def test_a_holiday_reduces_regular_days_for_every_row():
+    """Feb 2-7 2026 with Kashmir Day on the 5th -> 3.86 everywhere."""
+    feb2 = date(2026, 2, 2)
+    entry = CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "Offshore")
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0, feb2)], leaves=[],
+                       calendar_entries=[entry], roster=ROSTER, monday=feb2, settings=S)
+    assert all(m.regular_days == pytest.approx(3.86) for m in rep.members)
+    assert rep.holidays_applied == [entry]
+
+
+def test_prior_week_labels_and_history_are_populated():
+    rows = [hrs("oakes", 0, 7.0)]
+    prior = [LedgerRow("oakes", date(2026, 1, 19), 20.0),      # week -1
+             LedgerRow("oakes", date(2026, 1, 12), 40.0)]      # week -2
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S,
+                       prior_ledger_rows=rows + prior)
+    assert rep.prior_week_labels == ["01-19 to 01-24", "01-12 to 01-17", "01-05 to 01-10"]
+    oakes = next(m for m in rep.members if m.username == "oakes")
+    assert oakes.history[0] == pytest.approx(20.0 / 4.86)
+    assert oakes.history[1] == pytest.approx(40.0 / 4.86)
+    assert oakes.history[2] == pytest.approx(0.0)   # present on roster, no hours
+
+
+def test_selection_filters_rows_and_recomputes_rollups():
+    rows = [hrs("oakes", 0, 7.0), hrs("shaymilan", 0, 21.0), hrs("tremont", 0, 7.0)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S,
+                       selected={"oakes", "shaymilan"})
+    assert [d.name for d in rep.departments] == ["Business Services"]
+    assert rep.grand_total == pytest.approx(28.0)
+    # the unfiltered figure is still recorded so the selection can be read in context
+    assert rep.company_wide["grand_total"] == pytest.approx(35.0)
+    assert rep.company_wide["member_count"] == 4
+
+
+def test_sunday_hours_are_reported_as_a_deviation():
+    rows = [hrs("oakes", 0, 7.0), LedgerRow("oakes", date(2026, 1, 25), 3.5)]
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    assert rep.sunday_hours_excluded == pytest.approx(3.5)
+    assert any(d.kind == "sunday_hours" for d in rep.deviations)
+
+
+def test_unknown_ledger_and_leave_users_reach_the_deviation_log():
+    rows = [hrs("oakes", 0, 7.0), hrs("nolan", 0, 6.0)]
+    leaves = [LeaveRecord("fenwick", "Leave", JAN26, JAN26)]
+    rep = build_report(ledger_rows=rows, leaves=leaves, calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    kinds = {d.kind for d in rep.deviations}
+    assert "unknown_ledger_user" in kinds
+    assert "unknown_leave_user" in kinds
+
+
+def test_settings_used_is_recorded_on_the_report():
+    custom = Settings(regular_days_baseline=5.0, standard_hours=8.0)
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 8.0)], leaves=[],
+                       calendar_entries=[], roster=ROSTER, monday=JAN26, settings=custom)
+    assert rep.settings_used is custom
+    assert next(m for m in rep.members if m.username == "oakes").regular_days == 5.0

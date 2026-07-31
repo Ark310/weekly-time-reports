@@ -5,10 +5,15 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, timedelta
 
-from wtr.core.absence import absent_days
-from wtr.core.model import (
-    Absence, Deviation, LedgerRow, MemberRow, Settings,
+from wtr.core.absence import absence_by_user, absent_days
+from wtr.core.calendar import (
+    holiday_dates, monday_of, prior_windows, regular_days, week_label, week_window,
 )
+from wtr.core.model import (
+    Absence, CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow, MemberRow,
+    RosterEntry, Settings, WeeklyReport,
+)
+from wtr.core.normalize import build_alias_map
 
 SUNDAY = 6
 
@@ -91,4 +96,153 @@ def member_row(
         absent_days=absent,
         days_reported=reported,
         average=average,
+    )
+
+
+def occurrence_and_average(
+    current: float | None,
+    history: Sequence[float | None],
+    settings: Settings,
+) -> tuple[int, float | None]:
+    """Columns R and S.
+
+    R counts how many of {M, O, P, Q} are numeric and strictly below the threshold.
+    N/A weeks are not counted either way. S is the mean of the numeric values, and is
+    populated ONLY when R > 0.
+    """
+    values = [v for v in (current, *history) if v is not None]
+    occurrence = sum(1 for v in values if v < settings.red_threshold)
+    average = (sum(values) / len(values)) if (occurrence > 0 and values) else None
+    return occurrence, average
+
+
+def _averages_for_window(
+    rows: Iterable[LedgerRow],
+    leaves: Iterable[LeaveRecord],
+    calendar_entries: Iterable[CalendarEntry],
+    window: Sequence[date],
+    alias_map: Mapping[str, str],
+    usernames: Iterable[str],
+    settings: Settings,
+) -> dict[str, float | None]:
+    """Run one window through the same pipeline and return each person's average.
+
+    Used for the O/P/Q history columns, so a prior week is computed exactly the way
+    the current week is — never approximated.
+    """
+    rows = list(rows)
+    grid, _ = hours_grid(rows, window, alias_map)
+    holidays = holiday_dates(window, calendar_entries, settings)
+    absences, _ = absence_by_user(leaves, window, holidays, alias_map, settings)
+    regular = regular_days(window, calendar_entries, settings).value
+
+    out: dict[str, float | None] = {}
+    for user in usernames:
+        row = member_row(user, "", grid.get(user, {}), absences.get(user, {}),
+                         regular, settings)
+        out[user] = row.average
+    return out
+
+
+def build_report(
+    *,
+    ledger_rows: Iterable[LedgerRow],
+    leaves: Iterable[LeaveRecord],
+    calendar_entries: Iterable[CalendarEntry],
+    roster: Iterable[RosterEntry],
+    monday: date,
+    settings: Settings = Settings(),
+    selected: Iterable[str] | None = None,
+    prior_ledger_rows: Iterable[LedgerRow] | None = None,
+) -> WeeklyReport:
+    """Assemble the whole WeeklyReport for one Mon-Sat window.
+
+    `selected` limits which roster members appear; rollups then recompute over the
+    selection so the sheet always reconciles with itself, while the unfiltered
+    company figures are kept in `company_wide`.
+    """
+    ledger_rows = list(ledger_rows)
+    leaves = list(leaves)
+    calendar_entries = list(calendar_entries)
+    roster = list(roster)
+    history_rows = list(prior_ledger_rows) if prior_ledger_rows is not None else ledger_rows
+
+    monday = monday_of(monday)
+    window = week_window(monday)
+    alias_map = build_alias_map(roster)
+
+    included = [e for e in roster if e.included]
+    all_names = [e.username for e in included]
+    chosen = set(selected) if selected is not None else set(all_names)
+    active = [e for e in included if e.username in chosen]
+
+    grid, grid_devs = hours_grid(ledger_rows, window, alias_map)
+    holidays = holiday_dates(window, calendar_entries, settings)
+    absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
+    reg = regular_days(window, calendar_entries, settings)
+
+    # --- member rows, grouped by department
+    by_dept: dict[str, list[MemberRow]] = defaultdict(list)
+    for entry in active:
+        by_dept[entry.department].append(member_row(
+            entry.username, entry.department,
+            grid.get(entry.username, {}), absences.get(entry.username, {}),
+            reg.value, settings,
+        ))
+
+    # --- history: three prior windows through the identical pipeline
+    windows_before = prior_windows(monday, count=3)
+    labels = [week_label(w) for w in windows_before]
+    chosen_names = [e.username for e in active]
+    per_window = [
+        _averages_for_window(history_rows, leaves, calendar_entries, w,
+                             alias_map, chosen_names, settings)
+        for w in windows_before
+    ]
+
+    departments: list[DeptRow] = []
+    for name in sorted(by_dept):
+        members = sorted(by_dept[name], key=lambda m: m.username.lower())
+        for member in members:
+            member.history = [w.get(member.username) for w in per_window]
+            member.occurrence, member.avg_4wk = occurrence_and_average(
+                member.average, member.history, settings)
+        day_hours = {
+            day: float(sum(m.hours.get(day, 0.0) for m in members))
+            for day in window
+            if any(day in m.hours for m in members)
+        }
+        departments.append(DeptRow(
+            name=name, hours=day_hours,
+            grand_total=float(sum(m.grand_total for m in members)),
+            members=members,
+        ))
+
+    # --- deviations
+    deviations = list(grid_devs) + list(leave_devs)
+    sunday_total = sunday_hours(ledger_rows, monday, alias_map)
+    if sunday_total > 0:
+        deviations.append(Deviation(
+            "sunday_hours", f"{monday - timedelta(days=1)}",
+            f"{sunday_total:.2f} hours logged on the Sunday before this Mon-Sat window; "
+            f"excluded from the six day columns by design"))
+
+    # --- unfiltered company figures, for context on a filtered run
+    company_grid, _ = hours_grid(ledger_rows, window, alias_map)
+    company_total = float(sum(
+        sum(days.values()) for user, days in company_grid.items()
+        if user in set(all_names)
+    ))
+    company = {"grand_total": company_total, "member_count": float(len(all_names))}
+
+    return WeeklyReport(
+        window=window,
+        departments=departments,
+        settings_used=settings,
+        holidays_applied=reg.holidays,
+        working_days_applied=reg.working_days,
+        deviations=deviations,
+        prior_week_labels=labels,
+        sunday_hours_excluded=sunday_total,
+        company_wide=company,
     )
