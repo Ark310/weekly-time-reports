@@ -5,7 +5,7 @@ from datetime import date
 from openpyxl import Workbook
 
 from wtr.core.metrics import build_report
-from wtr.core.model import CalendarEntry, LedgerRow, RosterEntry, Settings
+from wtr.core.model import CalendarEntry, LedgerRow, RosterEntry, Settings, WeeklyReport
 from wtr.report.validation_sheet import write_validation_sheet
 
 JAN26 = date(2026, 1, 26)
@@ -141,3 +141,26 @@ def test_the_report_window_dates_appear():
     assert ws.cell(row=to_row, column=2).value == "2026-01-31"
 
 
+def test_no_deviations_still_produces_an_explicit_line():
+    """Empty deviations must say 'none' in column 1, not leave an unlabeled blank."""
+    ws = sheet_of(build())
+    deviations_row = find_section_header_row(ws, "Deviations and notes")
+    # Column headers are in the row after the section header
+    header_row = deviations_row + 1
+    # "none" appears in the row after the column headers
+    content_row = header_row + 1
+    assert ws.cell(row=content_row, column=1).value == "none"
+
+
+def test_settings_not_recorded_is_labelled_explicitly():
+    """A None settings block must say so, not leave an unlabeled blank region.
+
+    build_report cannot produce settings_used=None (it dereferences settings
+    throughout), so the report is constructed directly — which is exactly why
+    WeeklyReport.settings_used is typed Settings | None.
+    """
+    window = [date(2026, 1, d) for d in range(26, 32)]
+    report = WeeklyReport(window=window, departments=[], settings_used=None)
+    ws = sheet_of(report)
+    settings_row = find_section_header_row(ws, "Settings used")
+    assert ws.cell(row=settings_row + 1, column=1).value == "not recorded"
