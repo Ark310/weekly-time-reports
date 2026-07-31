@@ -240,6 +240,16 @@ def test_settings_used_is_recorded_on_the_report():
     assert next(m for m in rep.members if m.username == "oakes").regular_days == 5.0
 
 
+def test_averages_for_window_docstring_states_the_na_residual_honestly():
+    """Item 9: the residual must be documented where the ambiguity actually
+    lives, not asserted away — a None here cannot distinguish 'no data' from
+    'employed and logged nothing', and the docstring must say so."""
+    from wtr.core.metrics import _averages_for_window
+    doc = _averages_for_window.__doc__ or ""
+    assert "cannot distinguish" in doc or "cannot tell" in doc
+    assert "Phase 2" in doc
+
+
 def test_uncovered_history_weeks_are_none_not_zero():
     """A healthy current week with no history data at all must not fabricate a red flag.
 

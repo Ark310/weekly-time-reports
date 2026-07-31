@@ -84,6 +84,24 @@ def write_validation_sheet(workbook: Workbook, report: WeeklyReport) -> Workshee
             row += 1
     row += 1
 
+    row = _section(ws, row, "History residual: entire history is N/A")
+    all_na = [m.username for m in report.members
+              if m.history and all(v is None for v in m.history)]
+    if not all_na:
+        ws.cell(row=row, column=1,
+                value="none — no member's entire prior history (O, P and Q) is N/A")
+        row += 1
+    else:
+        ws.cell(row=row, column=1,
+                value="N/A here cannot distinguish 'no data for this week' from "
+                      "'employed, present, and logged nothing' — the members below "
+                      "have three straight weeks of N/A history")
+        row += 1
+        for username in all_na:
+            ws.cell(row=row, column=1, value=username)
+            row += 1
+    row += 1
+
     row = _section(ws, row, "Company-wide figures (before any selection)")
     ws.cell(row=row, column=1, value="Company-wide grand total")
     ws.cell(row=row, column=2, value=round(report.company_wide.get("grand_total", 0.0), 2))

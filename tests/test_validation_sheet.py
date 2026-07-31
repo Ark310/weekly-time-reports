@@ -160,6 +160,26 @@ def test_calendar_entries_ignored_are_listed_when_present():
     assert "OFFSHORE" in str(ws.cell(row=content_row, column=2).value)
 
 
+def test_history_residual_lists_members_whose_entire_history_is_na():
+    """build()'s default oakes row has no prior_ledger_rows, so all three
+    prior windows have no evidence for oakes — history is [None, None, None]."""
+    ws = sheet_of(build())
+    row = find_section_header_row(ws, "History residual: entire history is N/A")
+    listed = [ws.cell(row=r, column=1).value for r in range(row + 2, row + 6)]
+    assert "oakes" in listed
+
+
+def test_history_residual_section_is_explicit_when_nobody_qualifies():
+    """Both ROSTER members need history data — a member left uncovered would
+    still show O=P=Q=N/A and wrongly qualify for the residual list."""
+    prior_weeks = (date(2026, 1, 19), date(2026, 1, 12), date(2026, 1, 5))
+    prior = [LedgerRow(user, d, 7.0) for user in ("oakes", "shaymilan") for d in prior_weeks]
+    ws = sheet_of(build(prior_ledger_rows=[LedgerRow("oakes", JAN26, 7.0)] + prior))
+    row = find_section_header_row(ws, "History residual: entire history is N/A")
+    assert ws.cell(row=row + 1, column=1).value == \
+        "none — no member's entire prior history (O, P and Q) is N/A"
+
+
 def test_no_deviations_still_produces_an_explicit_line():
     """Empty deviations must say 'none' in column 1, not leave an unlabeled blank."""
     ws = sheet_of(build())

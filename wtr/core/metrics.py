@@ -161,6 +161,17 @@ def _averages_for_window(
     returned too: an unrecognised leave type or an unknown user in a prior week
     changes that week's average exactly as it would this week's, so it cannot be
     dropped here — the caller tags and surfaces it instead.
+
+    Residual, stated honestly: a None result means "no ledger rows and no leave
+    records for this person in this window", and that conflates two different
+    realities — "not yet employed" and "employed, present, and genuinely logged
+    nothing". Both render as N/A and both drop out of occurrence_and_average, so
+    someone who logged nothing for three straight prior weeks with no leave shows
+    O=P=Q=N/A and R counts only the current week — hiding the exact pattern R
+    exists to surface. This module cannot tell the two cases apart from the data
+    it has; doing so needs the pull's real coverage dates, which is Phase 2. Do
+    not "fix" this by treating a no-evidence week as a numeric zero — that
+    reintroduces the new-joiner false positive this design already removed.
     """
     rows = list(rows)
     grid, grid_devs = hours_grid(rows, window, alias_map)
@@ -180,6 +191,9 @@ def _averages_for_window(
             # for this week, which is not the same as evidence of zero. Reporting
             # 0.0 here would make occurrence_and_average count it as a sub-threshold
             # week and flag a new joiner for weeks before they were employed.
+            # This same branch also fires for someone who WAS employed, present,
+            # and genuinely logged nothing that week — we cannot tell the two
+            # apart from the data this module has. See this function's docstring.
             out[user] = None
             continue
         row = member_row(user, "", user_hours, user_absences, regular, settings)
