@@ -83,6 +83,28 @@ def test_a_member_with_no_hours_still_gets_a_row():
     assert sorted(m.username for m in sqa.members) == ["slena", "tremont"]
 
 
+def test_a_member_with_zero_hours_and_no_leave_is_still_counted_via_build_report():
+    """member_row already proves average == 0.0 (not None) for a no-hours,
+    no-leave member when called directly (test_metrics_members.py) - but that
+    only exercises member_row itself, not build_report's own construction of
+    the member row from it. A call-site guard added to build_report that
+    treats "no hours and no absences" as N/A would move this member's average
+    from 0.0 to None, silently dropping them from team_count and pulling the
+    department's per_head_average up as if the non-reporting person simply
+    wasn't there. This goes through build_report end to end, the way a real
+    refactor at that call site would be exercised."""
+    rows = [hrs("tremont", 0, 7.0)]     # slena: no hours logged, no leave either
+    rep = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                       roster=ROSTER, monday=JAN26, settings=S)
+    sqa = next(d for d in rep.departments if d.name == "SQA")
+    slena = next(m for m in sqa.members if m.username == "slena")
+
+    assert slena.average == pytest.approx(0.0)
+    assert slena.is_reporting is True
+    assert sqa.team_count == 2
+    assert sqa.per_head_average == pytest.approx(sqa.average_sum / 2)
+
+
 def test_department_and_grand_totals_are_sums_of_their_children():
     rows = [hrs("oakes", 0, 7.02), hrs("oakes", 1, 6.58),
             hrs("shaymilan", 0, 7.32), hrs("tremont", 0, 7.26)]
