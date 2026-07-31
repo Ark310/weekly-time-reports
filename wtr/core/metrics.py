@@ -124,16 +124,19 @@ def _averages_for_window(
     alias_map: Mapping[str, str],
     usernames: Iterable[str],
     settings: Settings,
-) -> dict[str, float | None]:
+) -> tuple[dict[str, float | None], list[Deviation]]:
     """Run one window through the same pipeline and return each person's average.
 
     Used for the O/P/Q history columns, so a prior week is computed exactly the way
-    the current week is — never approximated.
+    the current week is — never approximated. Deviations from this window are
+    returned too: an unrecognised leave type or an unknown user in a prior week
+    changes that week's average exactly as it would this week's, so it cannot be
+    dropped here — the caller tags and surfaces it instead.
     """
     rows = list(rows)
-    grid, _ = hours_grid(rows, window, alias_map)
+    grid, grid_devs = hours_grid(rows, window, alias_map)
     holidays = holiday_dates(window, calendar_entries, settings)
-    absences, _ = absence_by_user(leaves, window, holidays, alias_map, settings)
+    absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
     regular = regular_days(window, calendar_entries, settings).value
 
     out: dict[str, float | None] = {}
@@ -141,7 +144,7 @@ def _averages_for_window(
         row = member_row(user, "", grid.get(user, {}), absences.get(user, {}),
                          regular, settings)
         out[user] = row.average
-    return out
+    return out, list(grid_devs) + list(leave_devs)
 
 
 def build_report(
@@ -194,11 +197,16 @@ def build_report(
     windows_before = prior_windows(monday, count=3)
     labels = [week_label(w) for w in windows_before]
     chosen_names = [e.username for e in active]
-    per_window = [
-        _averages_for_window(history_rows, leaves, calendar_entries, w,
-                             alias_map, chosen_names, settings)
-        for w in windows_before
-    ]
+    per_window: list[dict[str, float | None]] = []
+    history_deviations: list[Deviation] = []
+    for w, label in zip(windows_before, labels):
+        averages, devs = _averages_for_window(history_rows, leaves, calendar_entries, w,
+                                              alias_map, chosen_names, settings)
+        per_window.append(averages)
+        # Tagged by subject, not kind, so deviations stay groupable by type; a
+        # current-week anomaly stays untagged since it needs no such context.
+        history_deviations.extend(
+            Deviation(dev.kind, f"[{label}] {dev.subject}", dev.detail) for dev in devs)
 
     departments: list[DeptRow] = []
     for name in sorted(by_dept):
@@ -218,7 +226,7 @@ def build_report(
             members=members,
         ))
 
-    # --- deviations
+    # --- deviations: current week first, then history windows (most recent first)
     deviations = list(grid_devs) + list(leave_devs)
     sunday_total = sunday_hours(ledger_rows, monday, alias_map)
     if sunday_total > 0:
@@ -226,11 +234,11 @@ def build_report(
             "sunday_hours", f"{monday - timedelta(days=1)}",
             f"{sunday_total:.2f} hours logged on the Sunday before this Mon-Sat window; "
             f"excluded from the six day columns by design"))
+    deviations.extend(history_deviations)
 
     # --- unfiltered company figures, for context on a filtered run
-    company_grid, _ = hours_grid(ledger_rows, window, alias_map)
     company_total = float(sum(
-        sum(days.values()) for user, days in company_grid.items()
+        sum(days.values()) for user, days in grid.items()
         if user in set(all_names)
     ))
     company = {"grand_total": company_total, "member_count": float(len(all_names))}

@@ -168,6 +168,31 @@ def test_unknown_ledger_and_leave_users_reach_the_deviation_log():
     assert "unknown_leave_user" in kinds
 
 
+def test_history_window_anomalies_are_tagged_with_their_week_label():
+    """An unrecognised leave type in a prior week still reaches the log, tagged.
+
+    oakes's Bereavement record falls only in week -1 (Jan 19-24), so it changes
+    that week's average (which feeds O/P/Q and then R/S on this report) and must
+    leave a trace naming that week. fenwick's leave is a current-week anomaly and
+    carries no such tag.
+    """
+    leaves = [
+        LeaveRecord("oakes", "Bereavement", date(2026, 1, 19), date(2026, 1, 19)),
+        LeaveRecord("fenwick", "Leave", JAN26, JAN26),
+    ]
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0)], leaves=leaves,
+                       calendar_entries=[], roster=ROSTER, monday=JAN26, settings=S)
+
+    history_dev = next(d for d in rep.deviations if d.kind == "unknown_leave_type")
+    assert history_dev.subject == "[01-19 to 01-24] oakes 'Bereavement'"
+
+    current_dev = next(d for d in rep.deviations if d.kind == "unknown_leave_user")
+    assert "[" not in current_dev.subject
+
+    # current-week deviations precede history ones in the merged log
+    assert rep.deviations.index(current_dev) < rep.deviations.index(history_dev)
+
+
 def test_settings_used_is_recorded_on_the_report():
     custom = Settings(regular_days_baseline=5.0, standard_hours=8.0)
     rep = build_report(ledger_rows=[hrs("oakes", 0, 8.0)], leaves=[],
