@@ -15,6 +15,7 @@ Run:  python scripts/replay_samples.py
 """
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -25,14 +26,20 @@ from openpyxl import load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from wtr.core.metrics import build_report                      # noqa: E402
-from wtr.core.model import RosterEntry, Settings               # noqa: E402
+from wtr.core.model import RosterEntry, Settings                # noqa: E402
 from wtr.core.normalize import rows_from_dicts                 # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_ROOT = ROOT / "Sample Output"
 TOLERANCE = 0.01
-DEPT_LABELS = {"Business Services", "CSQA", "Deployment", "Development", "SQA",
-               "Management", "Grand Total"}
+N_COL = 14      # N  Ave Daily Hour per Team
+T_COL = 20      # T  Team Count
+M_COL = 13      # M  Average
+
+# Defect 3: the legacy SUM range should span exactly the department's own member
+# rows. Defect 2: N should divide by a Team Count (T) reference, not a literal.
+SUM_RANGE_RE = re.compile(r"^=SUM\(M(\d+):M(\d+)\)$", re.IGNORECASE)
+LITERAL_DIVISOR_RE = re.compile(r"^=M\d+/(\d+(?:\.\d+)?)\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,12 @@ SAMPLES: tuple[SampleWeek, ...] = (
     SampleWeek("Jan 4 - 10",
                SAMPLE_ROOT / "January 2026/January 4 - 10/General Time Report.xlsx",
                "Time Ledger Report", date(2026, 1, 5)),
+    SampleWeek("Jan 11 - 17",
+               SAMPLE_ROOT / "January 2026/January 11  - 17/11 -17 Time Ledger.xlsx",
+               "General Report", date(2026, 1, 12)),
+    SampleWeek("Jan 18 - 24",
+               SAMPLE_ROOT / "January 2026/January 18 - 24/TimeLedger.xlsx",
+               "General Report", date(2026, 1, 19)),
     SampleWeek("Jan 25 - 31",
                SAMPLE_ROOT / "January 2026/January 25 - 31/Jan 25 - 31.xlsx",
                "General Report", date(2026, 1, 26)),
@@ -77,23 +90,58 @@ def read_export_sheet(path: Path, sheet: str | None = None) -> list[dict[str, ob
     return records
 
 
+def _formula_rows(ws) -> list[int]:
+    """Rows that carry an N and/or T formula, or a Grand-Total-shaped M formula:
+    department subtotal rows and the Grand Total row. Structural, so a renamed
+    or brand-new department row is still found — unlike a hardcoded label set,
+    which would also misread that same row as if it were a member.
+
+    The M-formula check exists because the three earliest sample sheets (Jan
+    4-10, Jan 11-17, Jan 18-24) predate the Team Count column: their Grand
+    Total row has neither an N nor a T formula, only M="=AVERAGE(...)" pulling
+    every department's own M range together — an N/T-only check would miss it
+    and let it fall into the last department's member block.
+
+    `ws` must come from a workbook loaded WITHOUT data_only, so cell values are
+    formula text ("=M3/6") rather than the last-cached number.
+    """
+    rows = []
+    for r in range(3, ws.max_row + 1):
+        n_val = ws.cell(row=r, column=N_COL).value
+        t_val = ws.cell(row=r, column=T_COL).value
+        m_val = ws.cell(row=r, column=M_COL).value
+        is_n_or_t_formula = (isinstance(n_val, str) and n_val.startswith("=")) or \
+            (isinstance(t_val, str) and t_val.startswith("="))
+        is_grand_total_m = isinstance(m_val, str) and m_val.upper().startswith("=AVERAGE(")
+        if is_n_or_t_formula or is_grand_total_m:
+            rows.append(r)
+    return rows
+
+
 def read_general_report(path: Path, sheet: str) -> dict[str, dict[str, float | str | None]]:
-    """Read the hand-built result: per-username H, I, J, K and M."""
+    """Read the hand-built result: per-username H, I, J, K and M.
+
+    Department and Grand Total rows are skipped structurally (they carry an N
+    and/or T formula), not via a hardcoded label set.
+    """
+    wb_formulas = load_workbook(path, data_only=False)
     wb = load_workbook(path, data_only=True)
+    ws_formulas = wb_formulas[sheet]
     ws = wb[sheet]
     header_row = next(
         r[0].row for r in ws.iter_rows(min_row=1, max_row=6)
         if any(isinstance(c.value, str) and c.value.strip() == "Regular Days" for c in r)
     )
+    skip_rows = set(_formula_rows(ws_formulas))
     out: dict[str, dict[str, float | str | None]] = {}
     for row in ws.iter_rows(min_row=header_row + 1, max_row=ws.max_row):
         label = row[0].value
         if not isinstance(label, str) or not label.strip():
             continue
-        name = label.strip()
-        if name in DEPT_LABELS:
-            continue
         r = row[0].row
+        if r in skip_rows:
+            continue
+        name = label.strip()
         out[name] = {
             "H": ws.cell(row=r, column=8).value,
             "I": ws.cell(row=r, column=9).value,
@@ -101,8 +149,63 @@ def read_general_report(path: Path, sheet: str) -> dict[str, dict[str, float | s
             "K": ws.cell(row=r, column=11).value,
             "M": ws.cell(row=r, column=13).value,
         }
+    wb_formulas.close()
     wb.close()
     return out
+
+
+def audit_department_formulas(path: Path, sheet: str) -> list[str]:
+    """Structural audit of a sample's own department subtotal rows — defects 2
+    and 3, fully determined by the sheet's own formula text and row layout,
+    independent of any roster, leave or holiday data we don't have offline.
+
+    * Defect 3 (SUM range): parses each department row's M-column
+      SUM(M<a>:M<b>) range and compares it against the sheet's own member row
+      count in that block.
+    * Defect 2 (literal divisor): flags an N-column divisor that is a literal
+      number rather than a Team Count (T) reference, alongside how many of
+      that block's members have a numeric M (N/A members excluded).
+    """
+    wb_formulas = load_workbook(path, data_only=False)
+    wb_values = load_workbook(path, data_only=True)
+    ws = wb_formulas[sheet]
+    wsv = wb_values[sheet]
+    findings: list[str] = []
+
+    flagged = _formula_rows(ws)
+    for i, row in enumerate(flagged):
+        label = str(ws.cell(row=row, column=1).value or "").strip() or f"row {row}"
+        block_end = (flagged[i + 1] - 1) if i + 1 < len(flagged) else ws.max_row
+        member_rows = [r for r in range(row + 1, block_end + 1)
+                       if str(ws.cell(row=r, column=1).value or "").strip()]
+        member_count = len(member_rows)
+
+        m_formula = ws.cell(row=row, column=M_COL).value
+        m_match = SUM_RANGE_RE.match(m_formula) if isinstance(m_formula, str) else None
+        if m_match:
+            first, last = int(m_match.group(1)), int(m_match.group(2))
+            span = last - first + 1
+            if span != member_count:
+                findings.append(
+                    f"{label} (row {row}): M sums {span} row(s) via {m_formula!r} "
+                    f"but the sheet has {member_count} member row(s) in this "
+                    f"block (rows {row + 1}-{block_end})")
+
+        n_formula = ws.cell(row=row, column=N_COL).value
+        div_match = LITERAL_DIVISOR_RE.match(n_formula) if isinstance(n_formula, str) else None
+        if div_match:
+            numeric_members = sum(
+                1 for r in member_rows
+                if isinstance(wsv.cell(row=r, column=M_COL).value, (int, float)))
+            findings.append(
+                f"{label} (row {row}): N divides by the literal {div_match.group(1)} "
+                f"via {n_formula!r} instead of a Team Count reference; "
+                f"{numeric_members} of {member_count} member row(s) in this block "
+                f"have a numeric M")
+
+    wb_formulas.close()
+    wb_values.close()
+    return findings
 
 
 def compare(
@@ -175,6 +278,13 @@ def main() -> int:
             continue
         try:
             diffs = replay(sample)
+            audit_lines = audit_department_formulas(sample.workbook, sample.sheet)
+        except PermissionError as exc:
+            # OneDrive/Excel can hold an exclusive lock on a file that's open
+            # elsewhere. That is not evidence of a defect in this workbook —
+            # skip it rather than counting it as a failure.
+            print(f"  SKIP — file is locked (open in Excel/OneDrive?): {exc}")
+            continue
         except Exception as exc:                     # noqa: BLE001 - report, don't crash
             print(f"  ERROR {type(exc).__name__}: {exc}")
             total += 1
@@ -183,6 +293,8 @@ def main() -> int:
             print("  exact match")
         for line in diffs:
             print(f"  {line}")
+        for line in audit_lines:
+            print(f"  [formula audit] {line}")
         total += sum(1 for d in diffs if not d.startswith("note:"))
     print(f"\n{total} difference(s) to explain.")
     return 0
