@@ -1775,24 +1775,42 @@ def _averages_for_window(
     alias_map: Mapping[str, str],
     usernames: Iterable[str],
     settings: Settings,
-) -> dict[str, float | None]:
-    """Run one window through the same pipeline and return each person's average.
+) -> tuple[dict[str, float | None], list[Deviation]]:
+    """Run one window through the same pipeline; return each person's average
+    AND that window's deviations.
 
     Used for the O/P/Q history columns, so a prior week is computed exactly the way
-    the current week is — never approximated.
+    the current week is — never approximated. Deviations are returned, not discarded:
+    an anomaly two weeks back still changes a number printed on THIS report.
     """
     rows = list(rows)
-    grid, _ = hours_grid(rows, window, alias_map)
+    grid, grid_devs = hours_grid(rows, window, alias_map)
     holidays = holiday_dates(window, calendar_entries, settings)
-    absences, _ = absence_by_user(leaves, window, holidays, alias_map, settings)
+    absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
     regular = regular_days(window, calendar_entries, settings).value
 
     out: dict[str, float | None] = {}
     for user in usernames:
-        row = member_row(user, "", grid.get(user, {}), absences.get(user, {}),
-                         regular, settings)
+        user_hours = grid.get(user, {})
+        user_absences = absences.get(user, {})
+        if not user_hours and not user_absences:
+            # No hours AND no leave records: we have no evidence about this person
+            # for this week, which is NOT the same as evidence of zero. Returning
+            # 0.0 here would make occurrence_and_average count it as a sub-threshold
+            # week — measured consequence: a member averaging 7.72 h/day in the
+            # current week was flagged R=3, and a new joiner R=4 for weeks before
+            # they were employed. The published sheet distinguishes these too:
+            # 0.000 for a genuinely idle prior week, N/A for one with no data, and
+            # the N/A is excluded from R.
+            #
+            # Scope: this applies to HISTORY windows only. member_row keeps
+            # 0.0-is-a-real-zero for the current week, where we know the pull
+            # covered it and the person was expected to be working.
+            out[user] = None
+            continue
+        row = member_row(user, "", user_hours, user_absences, regular, settings)
         out[user] = row.average
-    return out
+    return out, list(grid_devs) + list(leave_devs)
 
 
 def build_report(
