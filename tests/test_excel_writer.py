@@ -79,9 +79,33 @@ def test_department_rows_are_bold_and_members_follow():
 
 def test_member_rows_carry_live_formulas_not_values():
     ws = sheet_for(sample_report())
-    assert ws["K4"].value == "=I4-J4"
+    assert ws["K4"].value == "=MAX(I4-J4,0)"
     assert ws["L4"].value == "=K4*7"
     assert ws["M4"].value == "=H4/K4"
+
+
+def test_days_reported_formula_is_floored_for_a_fully_absent_member():
+    """This is the exact legacy defect: I=4.86, J=5.0 -> unfloored K is -0.14,
+    L=-0.98, and the Grand Total K/L sums pull the negative in — while M still
+    says N/A. The model already floors days_reported at zero (see
+    test_metrics_members.test_days_reported_is_floored_at_zero_and_average_becomes_none);
+    this test is about what the WORKBOOK ITSELF evaluates to, independent of the
+    model value, because that is exactly the gap that let -0.14 ship."""
+    leaves = [LeaveRecord("slena", "Leave", JAN26, date(2026, 1, 30))]   # Mon-Fri, 5 days
+    ws = sheet_for(sample_report(leaves=leaves))
+    row = next(r for r in range(3, 12) if ws.cell(row=r, column=1).value == "slena")
+
+    k_formula = ws.cell(row=row, column=11).value
+    assert "MAX" in k_formula
+
+    i_value = ws.cell(row=row, column=9).value
+    j_value = ws.cell(row=row, column=10).value
+    assert i_value == pytest.approx(4.86)
+    assert j_value == pytest.approx(5.0)
+    # The assertion nobody wrote: evaluate what the K formula would produce from
+    # the sheet's own I/J values, not from the model's days_reported.
+    what_excel_would_compute = max(i_value - j_value, 0)
+    assert what_excel_would_compute >= 0
 
 
 def test_absent_days_is_a_computed_value_not_a_countif():

@@ -102,7 +102,7 @@ def _write_member(ws: Worksheet, row: int, member: MemberRow,
         .number_format = brand.HOURS_FORMAT
     ws.cell(row=row, column=I_COL, value=round(member.regular_days, 2))
     ws.cell(row=row, column=J_COL, value=round(member.absent_days, 2))
-    ws.cell(row=row, column=11, value=f"=I{row}-J{row}")                    # K
+    ws.cell(row=row, column=11, value=f"=MAX(I{row}-J{row},0)")             # K
     ws.cell(row=row, column=12, value=f"=K{row}*{_num(standard_hours)}")    # L
 
     average = ws.cell(row=row, column=M_COL)
