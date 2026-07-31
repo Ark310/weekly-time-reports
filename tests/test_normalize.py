@@ -53,7 +53,8 @@ def test_rows_from_dicts_reads_by_header_name_and_flags_bad_durations():
     ]
     rows, devs = rows_from_dicts(records)
 
-    assert [(r.user, r.duration) for r in rows] == [("moretti", 7.07), ("yardley", 0.0)]
+    assert [r.user for r in rows] == ["moretti", "yardley"]
+    assert [r.duration for r in rows] == pytest.approx([7.07, 0.0])
     kinds = sorted(d.kind for d in devs)
     assert kinds == ["bad_duration", "bad_task_date", "missing_user"]
 

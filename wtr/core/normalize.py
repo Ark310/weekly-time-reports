@@ -61,6 +61,15 @@ def rows_from_dicts(
     A row with an unreadable DURATION is kept at 0.0 hours and flagged — dropping it
     would quietly shrink someone's total. A row with no user or no date cannot be
     placed at all, so it is flagged and skipped.
+
+    CONTRACT: every record must carry the same keys. Only the first record is checked
+    for the required columns, because the intended caller is `csv.DictReader`, which
+    derives keys from one header row and so cannot produce a heterogeneous batch. That
+    single check catches the real failure — an export that dropped a column entirely —
+    with one clear error instead of thousands of per-row deviations. Validating every
+    record was considered and rejected: it would let one sparse hand-built dict abort
+    an otherwise good 36,000-row run, and a missing key already degrades safely into
+    the same visible deviation as a blank value, so no number can be lost either way.
     """
     rows: list[LedgerRow] = []
     deviations: list[Deviation] = []
