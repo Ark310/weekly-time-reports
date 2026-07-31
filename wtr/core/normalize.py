@@ -71,10 +71,25 @@ def rows_from_dicts(
     an otherwise good 36,000-row run, and a missing key already degrades safely into
     the same visible deviation as a blank value, so no number can be lost either way.
     """
+    records = list(records)
     rows: list[LedgerRow] = []
     deviations: list[Deviation] = []
-    checked_columns = False
 
+    if not records:
+        # The required-column check below sits inside the record loop, so an
+        # empty export never trips it: no error, no deviation, and every
+        # roster member downstream renders a plausible-looking M=0.00, R=1,
+        # S=0.00 — the escalation column flagging the entire company. Report
+        # it rather than raising, consistent with how every other unusable
+        # row in this module degrades into a visible deviation instead of a
+        # dropped number.
+        deviations.append(Deviation(
+            "empty_export", "ledger export",
+            "0 records in the export; every roster member would render as 0.00 "
+            "hours with no leave applied — check the session, filters and date range"))
+        return rows, deviations
+
+    checked_columns = False
     for index, record in enumerate(records, start=2):   # start=2: row 1 is the header
         if not checked_columns:
             missing = [c for c in REQUIRED_COLUMNS if c not in record]

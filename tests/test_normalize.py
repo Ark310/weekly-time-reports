@@ -72,3 +72,13 @@ def test_rows_from_dicts_tolerates_the_stray_quote_header_variant():
 def test_rows_from_dicts_raises_when_a_required_column_is_absent():
     with pytest.raises(KeyError, match="DURATION"):
         rows_from_dicts([{"UserName": "xavier", "TASK_DATE": "2026-01-27T00:00:00"}])
+
+
+def test_rows_from_dicts_flags_an_empty_export_instead_of_going_silent():
+    """0 records must not quietly produce a sheet of plausible zeros for every
+    roster member — the required-column check lives inside the record loop
+    and never runs when there are no records."""
+    rows, devs = rows_from_dicts([])
+    assert rows == []
+    assert len(devs) == 1
+    assert devs[0].kind == "empty_export"
