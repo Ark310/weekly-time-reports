@@ -32,17 +32,17 @@ def test_leave_and_sick_are_full_days_half_day_is_half():
         LeaveRecord("slena", "Half Day", date(2026, 1, 28), date(2026, 1, 28)),
     ])
     assert devs == []
-    assert got["oakes"][date(2026, 1, 26)].weight == 1.0
+    assert got["oakes"][date(2026, 1, 26)].weight == pytest.approx(1.0)
     assert got["oakes"][date(2026, 1, 26)].label == "ON LEAVE"
     assert got["quinlan"][date(2026, 1, 27)].label == "SICK"
-    assert got["slena"][date(2026, 1, 28)].weight == 0.5
+    assert got["slena"][date(2026, 1, 28)].weight == pytest.approx(0.5)
     assert got["slena"][date(2026, 1, 28)].label == "HALF DAY"
 
 
 def test_leave_type_matching_is_case_insensitive():
     got, devs = run([LeaveRecord("oakes", "half day", date(2026, 1, 26), date(2026, 1, 26))])
     assert devs == []
-    assert got["oakes"][date(2026, 1, 26)].weight == 0.5
+    assert got["oakes"][date(2026, 1, 26)].weight == pytest.approx(0.5)
 
 
 def test_a_multi_day_range_expands_to_each_date_and_clips_to_the_window():
@@ -61,12 +61,22 @@ def test_saturday_counts_and_sunday_never_does():
     assert absent_days(got["slena"]) == pytest.approx(6.0)
 
 
-def test_sunday_inside_a_range_is_skipped_not_merely_out_of_window():
-    """Window Jan 19-24; the range covers Sunday Jan 25 too. Only Mon-Sat count."""
-    window = week_window(date(2026, 1, 19))
+def test_sunday_inside_a_window_is_skipped():
+    """The Sunday guard skips Sundays even when they're explicitly in the window.
+
+    Most windows (from week_window) are Mon-Sat, so this defensive test verifies
+    the `day.weekday() == SUNDAY` guard works if window construction ever changes.
+    """
+    # Create a custom window that includes Sunday: Jan 25 (Sun) to Jan 31 (Sat)
+    custom_window = [date(2026, 1, 25), date(2026, 1, 26), date(2026, 1, 27),
+                     date(2026, 1, 28), date(2026, 1, 29), date(2026, 1, 30),
+                     date(2026, 1, 31)]
     got, _ = absence_by_user(
-        [LeaveRecord("quinlan", "Leave", date(2026, 1, 19), date(2026, 1, 25))],
-        window, set(), AMAP, S)
+        [LeaveRecord("quinlan", "Leave", date(2026, 1, 25), date(2026, 1, 31))],
+        custom_window, set(), AMAP, S)
+    # Jan 25 is Sunday; even though it's in the window, it should be skipped
+    assert date(2026, 1, 25) not in got.get("quinlan", {})
+    # Jan 26-31 are Mon-Sat; all should be included (6 dates)
     assert len(got["quinlan"]) == 6
     assert all(d.weekday() != 6 for d in got["quinlan"])
 
@@ -87,7 +97,17 @@ def test_the_largest_weight_wins_when_records_overlap_on_one_date():
         LeaveRecord("oakes", "Half Day", JAN26, JAN26),
         LeaveRecord("oakes", "Leave", JAN26, JAN26),
     ])
-    assert got["oakes"][JAN26].weight == 1.0
+    assert got["oakes"][JAN26].weight == pytest.approx(1.0)
+    assert got["oakes"][JAN26].label == "ON LEAVE"
+
+
+def test_the_largest_weight_wins_regardless_of_record_order():
+    """Leave-then-Half Day should also yield the larger weight (order-independence)."""
+    got, _ = run([
+        LeaveRecord("oakes", "Leave", JAN26, JAN26),
+        LeaveRecord("oakes", "Half Day", JAN26, JAN26),
+    ])
+    assert got["oakes"][JAN26].weight == pytest.approx(1.0)
     assert got["oakes"][JAN26].label == "ON LEAVE"
 
 
@@ -121,7 +141,7 @@ def test_an_unknown_user_is_flagged_not_dropped_silently():
 
 def test_an_unrecognised_leave_type_counts_as_a_full_day_and_is_flagged():
     got, devs = run([LeaveRecord("oakes", "Bereavement", JAN26, JAN26)])
-    assert got["oakes"][JAN26].weight == 1.0
+    assert got["oakes"][JAN26].weight == pytest.approx(1.0)
     assert [d.kind for d in devs] == ["unknown_leave_type"]
 
 
@@ -132,4 +152,4 @@ def test_a_reversed_range_is_flagged_and_skipped():
 
 
 def test_absent_days_of_nothing_is_zero():
-    assert absent_days({}) == 0.0
+    assert absent_days({}) == pytest.approx(0.0)
