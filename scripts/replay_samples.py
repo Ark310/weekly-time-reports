@@ -26,7 +26,7 @@ from openpyxl import load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from wtr.core.metrics import build_report                      # noqa: E402
-from wtr.core.model import RosterEntry, Settings                # noqa: E402
+from wtr.core.model import DeptRow, MemberRow, RosterEntry, Settings  # noqa: E402
 from wtr.core.normalize import rows_from_dicts                 # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +40,8 @@ M_COL = 13      # M  Average
 # rows. Defect 2: N should divide by a Team Count (T) reference, not a literal.
 SUM_RANGE_RE = re.compile(r"^=SUM\(M(\d+):M(\d+)\)$", re.IGNORECASE)
 LITERAL_DIVISOR_RE = re.compile(r"^=M\d+/(\d+(?:\.\d+)?)\s*$", re.IGNORECASE)
+# Matches both the engine's =COUNT(M25:M41) and the legacy =COUNTIF(M25:M41,">1")
+T_RANGE_RE = re.compile(r"^=COUNT(?:IF)?\(M(\d+):M(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -159,9 +161,14 @@ def audit_department_formulas(path: Path, sheet: str) -> list[str]:
     and 3, fully determined by the sheet's own formula text and row layout,
     independent of any roster, leave or holiday data we don't have offline.
 
-    * Defect 3 (SUM range): parses each department row's M-column
-      SUM(M<a>:M<b>) range and compares it against the sheet's own member row
-      count in that block.
+    * M vs T range: the department row's own M formula and T formula each
+      name a M<a>:M<b> range for "this department's members". When they
+      disagree, that is provable from the row's own two formulas alone, with
+      no need to count anything else on the sheet — two formulas on the same
+      row contradicting each other about where the member block ends.
+    * Defect 3 (SUM range vs actual rows): parses each department row's
+      M-column SUM(M<a>:M<b>) range and compares it against the sheet's own
+      member row count in that block.
     * Defect 2 (literal divisor): flags an N-column divisor that is a literal
       number rather than a Team Count (T) reference, alongside how many of
       that block's members have a numeric M (N/A members excluded).
@@ -182,6 +189,16 @@ def audit_department_formulas(path: Path, sheet: str) -> list[str]:
 
         m_formula = ws.cell(row=row, column=M_COL).value
         m_match = SUM_RANGE_RE.match(m_formula) if isinstance(m_formula, str) else None
+
+        t_formula = ws.cell(row=row, column=T_COL).value
+        t_match = T_RANGE_RE.match(t_formula) if isinstance(t_formula, str) else None
+        if m_match and t_match and m_match.groups() != t_match.groups():
+            findings.append(
+                f"{label} (row {row}): M and T disagree about where this "
+                f"department's own member block ends — M sums "
+                f"M{m_match.group(1)}:M{m_match.group(2)} via {m_formula!r} but T "
+                f"counts M{t_match.group(1)}:M{t_match.group(2)} via {t_formula!r}")
+
         if m_match:
             first, last = int(m_match.group(1)), int(m_match.group(2))
             span = last - first + 1
@@ -202,6 +219,58 @@ def audit_department_formulas(path: Path, sheet: str) -> list[str]:
                 f"via {n_formula!r} instead of a Team Count reference; "
                 f"{numeric_members} of {member_count} member row(s) in this block "
                 f"have a numeric M")
+
+    wb_formulas.close()
+    wb_values.close()
+    return findings
+
+
+def audit_department_rollup(path: Path, sheet: str) -> list[str]:
+    """Rebuild each department's per_head_average from the sheet's OWN member
+    M values and department blocks, using the real DeptRow/MemberRow rollup
+    code from wtr.core.model, and compare it against the sheet's own cached N
+    value.
+
+    This is independent of both the numeric replay (no roster or leave data
+    needed — the averages come directly from the sheet) and the structural
+    checks above (it exercises the actual per_head_average implementation
+    against real data, rather than re-deriving the same conclusion by parsing
+    formula text and counting rows).
+    """
+    wb_formulas = load_workbook(path, data_only=False)
+    wb_values = load_workbook(path, data_only=True)
+    ws = wb_formulas[sheet]
+    wsv = wb_values[sheet]
+    findings: list[str] = []
+
+    flagged = _formula_rows(ws)
+    for i, row in enumerate(flagged):
+        m_formula = ws.cell(row=row, column=M_COL).value
+        if not (isinstance(m_formula, str) and SUM_RANGE_RE.match(m_formula)):
+            continue        # not a department row (e.g. the Grand Total row)
+        label = str(ws.cell(row=row, column=1).value or "").strip() or f"row {row}"
+        block_end = (flagged[i + 1] - 1) if i + 1 < len(flagged) else ws.max_row
+        member_rows = [r for r in range(row + 1, block_end + 1)
+                       if str(ws.cell(row=r, column=1).value or "").strip()]
+
+        members = []
+        for r in member_rows:
+            value = wsv.cell(row=r, column=M_COL).value
+            average = value if isinstance(value, (int, float)) else None
+            members.append(MemberRow(
+                username=str(ws.cell(row=r, column=1).value), department=label,
+                hours={}, markers={}, grand_total=0.0, regular_days=0.0,
+                absent_days=0.0, days_reported=0.0, average=average))
+        dept = DeptRow(name=label, hours={}, grand_total=0.0, members=members)
+
+        n_value = wsv.cell(row=row, column=N_COL).value
+        if dept.team_count and isinstance(n_value, (int, float)):
+            computed = dept.per_head_average
+            if abs(computed - n_value) > TOLERANCE:
+                findings.append(
+                    f"{label} (row {row}): per_head_average computed from the "
+                    f"sheet's own {dept.team_count} numeric member M value(s) is "
+                    f"{computed:.4f}, but the sheet's own cached N is {n_value:.4f}")
 
     wb_formulas.close()
     wb_values.close()
@@ -279,6 +348,7 @@ def main() -> int:
         try:
             diffs = replay(sample)
             audit_lines = audit_department_formulas(sample.workbook, sample.sheet)
+            rollup_lines = audit_department_rollup(sample.workbook, sample.sheet)
         except PermissionError as exc:
             # OneDrive/Excel can hold an exclusive lock on a file that's open
             # elsewhere. That is not evidence of a defect in this workbook —
@@ -295,6 +365,8 @@ def main() -> int:
             print(f"  {line}")
         for line in audit_lines:
             print(f"  [formula audit] {line}")
+        for line in rollup_lines:
+            print(f"  [rollup check] {line}")
         total += sum(1 for d in diffs if not d.startswith("note:"))
     print(f"\n{total} difference(s) to explain.")
     return 0

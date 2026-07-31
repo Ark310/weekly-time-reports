@@ -8,7 +8,9 @@ from openpyxl import Workbook, load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts.replay_samples import SAMPLE_ROOT, SAMPLES, audit_department_formulas, compare
+from scripts.replay_samples import (
+    SAMPLE_ROOT, SAMPLES, audit_department_formulas, audit_department_rollup, compare,
+)
 
 
 def test_samples_cover_the_weeks_we_have_workbooks_for():
@@ -80,9 +82,11 @@ def _mock_general_report(tmp_path, rows: list[dict]) -> Path:
 
 
 def test_audit_flags_a_sum_range_shorter_than_the_members_present(tmp_path):
-    """Defect 3: the sheet has 3 member rows in the block but M only sums 2."""
+    """Defect 3: the sheet has 3 member rows in the block but M only sums 2.
+    T's range matches M's (4:5) so only this defect fires, isolated from the
+    M-vs-T disagreement check."""
     path = _mock_general_report(tmp_path, [
-        {"row": 3, "A": "Development", "M": "=SUM(M4:M5)", "N": "=M3/T3", "T": "=COUNT(M4:M6)"},
+        {"row": 3, "A": "Development", "M": "=SUM(M4:M5)", "N": "=M3/T3", "T": "=COUNT(M4:M5)"},
         {"row": 4, "A": "a", "M": 7.0},
         {"row": 5, "A": "b", "M": 7.0},
         {"row": 6, "A": "c", "M": 7.0},
@@ -117,6 +121,34 @@ def test_audit_does_not_flag_a_team_count_reference_or_a_matching_sum_range(tmp_
     assert audit_department_formulas(path, "General Report") == []
 
 
+def test_audit_flags_m_and_t_disagreeing_about_the_same_block(tmp_path):
+    """The most damning single line: M and T are two formulas on the SAME row,
+    both naming a M<a>:M<b> range for "this department's members", and they
+    disagree — provable from the row's own formula text alone, no member
+    count needed. Reproduces the real Jan 25-31 Development row exactly:
+    M sums M25:M40 while T counts M25:M41."""
+    path = _mock_general_report(tmp_path, [
+        {"row": 24, "A": "Development", "M": "=SUM(M25:M40)",
+         "N": "=M24/17", "T": '=COUNTIF(M25:M41,">1")'},
+        *[{"row": r, "A": f"m{r}", "M": 7.0} for r in range(25, 42)],   # 17 members
+    ])
+    findings = audit_department_formulas(path, "General Report")
+    disagreement = [f for f in findings if "disagree" in f]
+    assert len(disagreement) == 1
+    assert "M25:M40" in disagreement[0] and "M25:M41" in disagreement[0]
+
+
+def test_audit_does_not_flag_agreeing_m_and_t_ranges(tmp_path):
+    path = _mock_general_report(tmp_path, [
+        {"row": 3, "A": "Deployment", "M": "=SUM(M4:M5)", "N": "=M3/T3",
+         "T": '=COUNTIF(M4:M5,">1")'},
+        {"row": 4, "A": "a", "M": 7.0},
+        {"row": 5, "A": "b", "M": 7.0},
+    ])
+    findings = audit_department_formulas(path, "General Report")
+    assert not [f for f in findings if "disagree" in f]
+
+
 def test_audit_does_not_mistake_a_grand_total_row_for_a_department_member(tmp_path):
     """Regression: three of the five sample sheets predate the Team Count
     column, so their Grand Total row has no N or T formula at all — only
@@ -131,3 +163,45 @@ def test_audit_does_not_mistake_a_grand_total_row_for_a_department_member(tmp_pa
     findings = audit_department_formulas(path, "General Report")
     assert len(findings) == 1
     assert "literal 2" in findings[0] and "2 of 2 member row(s)" in findings[0]
+
+
+# ------------------------------------------------------- audit_department_rollup
+
+def test_rollup_flags_a_per_head_average_that_disagrees_with_the_sheets_own_n(tmp_path):
+    """Rebuilds DeptRow/MemberRow from the sheet's own M values (7.0 and 9.0,
+    average 8.0) and compares against a cached N of 7.5 — a stale literal
+    divisor, exercising the real per_head_average property against sheet data.
+    N is written as a plain number: audit_department_rollup only ever reads N
+    through the data_only workbook, exactly how a real cached formula result
+    reads back — it does not need N's formula text at all. T carries a
+    formula (needed only so _formula_rows recognises row 3 as a department
+    row at all — real sample sheets with a Team Count column have both)."""
+    path = _mock_general_report(tmp_path, [
+        {"row": 3, "A": "CSQA", "M": "=SUM(M4:M5)", "N": 7.5, "T": "=COUNT(M4:M5)"},
+        {"row": 4, "A": "a", "M": 7.0},
+        {"row": 5, "A": "b", "M": 9.0},
+    ])
+    findings = audit_department_rollup(path, "General Report")
+    assert len(findings) == 1
+    assert "8.0000" in findings[0] and "7.5000" in findings[0]
+
+
+def test_rollup_produces_no_finding_when_n_matches_the_sheets_own_members(tmp_path):
+    path = _mock_general_report(tmp_path, [
+        {"row": 3, "A": "CSQA", "M": "=SUM(M4:M5)", "N": 8.0, "T": "=COUNT(M4:M5)"},
+        {"row": 4, "A": "a", "M": 7.0},
+        {"row": 5, "A": "b", "M": 9.0},
+    ])
+    assert audit_department_rollup(path, "General Report") == []
+
+
+def test_rollup_skips_the_grand_total_row(tmp_path):
+    """The Grand Total row's M is =AVERAGE(...), not =SUM(M<a>:M<b>), so it
+    must not be mistaken for a department row with its own N to check."""
+    path = _mock_general_report(tmp_path, [
+        {"row": 3, "A": "CSQA", "M": "=SUM(M4:M5)", "N": 8.0, "T": "=COUNT(M4:M5)"},
+        {"row": 4, "A": "a", "M": 7.0},
+        {"row": 5, "A": "b", "M": 9.0},
+        {"row": 6, "A": "Grand Total", "M": "=AVERAGE(M4:M5)"},
+    ])
+    assert audit_department_rollup(path, "General Report") == []
