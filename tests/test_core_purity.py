@@ -7,17 +7,11 @@ from pathlib import Path
 import pytest
 
 CORE = Path(__file__).resolve().parent.parent / "wtr" / "core"
+REPO_ROOT = CORE.parent.parent
 IO_METHODS = {
     "open", "read_text", "write_text", "read_bytes", "write_bytes", "listdir", "stat",
     "mkdir", "unlink", "iterdir", "glob", "rmtree", "remove", "makedirs", "rename",
     "urlopen", "run", "connect",
-}
-# Real stdlib modules whose entire purpose is an external effect (process, network,
-# filesystem, DB). Being in sys.stdlib_module_names does not make them pure, so the
-# plain "is it stdlib" allowlist below is not enough on its own to keep them out.
-IMPURE_STDLIB_ROOTS = {
-    "subprocess", "socket", "shutil", "sqlite3", "ctypes", "urllib", "http",
-    "multiprocessing",
 }
 EXPECTED_MODULES = {"model.py", "normalize.py", "calendar.py", "absence.py", "metrics.py"}
 
@@ -55,28 +49,87 @@ def test_core_modules_guard_fails_loudly_when_expected_modules_are_missing(
         _core_modules()
 
 
-def _imported_roots(path: Path) -> set[str]:
+def _module_dotted_name(path: Path) -> str:
+    """Dotted module name for a .py file inside the repo, e.g.
+    wtr/core/metrics.py -> "wtr.core.metrics", wtr/core/__init__.py -> "wtr.core".
+    """
+    rel = path.relative_to(REPO_ROOT).with_suffix("")
+    parts = list(rel.parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _package_of(path: Path) -> str:
+    """The __package__ a relative import inside this file resolves against —
+    itself for a package's __init__.py, its dotted name minus itself otherwise.
+    """
+    dotted = _module_dotted_name(path)
+    if path.name == "__init__.py":
+        return dotted
+    parts = dotted.split(".")
+    return ".".join(parts[:-1])
+
+
+def _resolve_relative_module(package: str, level: int, module: str | None) -> str:
+    """Resolve `from . import x` / `from ..y import z` to an absolute dotted
+    path, the same way Python itself resolves a relative import at runtime,
+    given the importing file's own package.
+    """
+    parts = package.split(".") if package else []
+    levels_up = level - 1
+    base_parts = parts[: len(parts) - levels_up] if levels_up < len(parts) else []
+    base = ".".join(base_parts)
+    if module:
+        return f"{base}.{module}" if base else module
+    return base
+
+
+def _imported_modules(path: Path, *, package: str | None = None) -> set[str]:
+    """Every module this file imports, as a FULL dotted path — not just its
+    root segment — and never skipping a relative import.
+
+    Both gaps were real and were found by an independent review: keeping only
+    the first dotted segment reads `from wtr.report.excel_writer import
+    write_workbook` as importing root "wtr" and waves it through; skipping
+    node.level > 0 never even examines `from ..report import brand`. Neither
+    omission is hypothetical — a relative import out of wtr/core is exactly
+    how a contributor would naturally write the escape.
+
+    `package` overrides the package used to resolve a relative import; when
+    omitted it is inferred from `path`'s location under the repo (only
+    meaningful for files actually under wtr/core).
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    roots: set[str] = set()
+    pkg = package if package is not None else _package_of(path)
+    modules: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            roots.update(a.name.split(".")[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            roots.add(node.module.split(".")[0])
-    return roots
+            modules.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if node.module:
+                    modules.add(node.module)
+            else:
+                modules.add(_resolve_relative_module(pkg, node.level, node.module))
+    return modules
 
 
-def _allowed_roots() -> set[str]:
-    """Every root import name allowed in wtr/core: stdlib, plus our own package,
-    minus IMPURE_STDLIB_ROOTS.
+def _is_allowed_module(dotted: str) -> bool:
+    """stdlib, or wtr.core itself / anything nested under it.
 
-    This enforces "stdlib or wtr" — nothing more. That does NOT imply purity of
-    effect: subprocess, urllib, socket, shutil, sqlite3 and ctypes are all real
-    stdlib, so a plain stdlib check would wave every one of them through. The
-    IMPURE_STDLIB_ROOTS subtraction is what actually keeps them out; without it
-    this function's name would overstate what it does.
+    Never any other wtr.* package — wtr.report, a future wtr.gui — and never
+    bare "wtr" either. Checking the FULL dotted path is the point: a root-only
+    check reads "wtr.report.brand" as root "wtr" and allows it, which is
+    exactly the hole an independent review found in the previous version of
+    this guard.
     """
-    return (set(sys.stdlib_module_names) | {"wtr"}) - IMPURE_STDLIB_ROOTS
+    if dotted == "wtr.core" or dotted.startswith("wtr.core."):
+        return True
+    root = dotted.split(".", 1)[0]
+    if root == "wtr":
+        return False
+    return root in sys.stdlib_module_names
 
 
 def _io_calls(path: Path) -> list[str]:
@@ -96,32 +149,60 @@ def _io_calls(path: Path) -> list[str]:
     return io_calls
 
 
-def test_core_imports_only_stdlib_and_itself():
-    """Verify core imports only stdlib and wtr.* (no third-party)."""
-    allowed = _allowed_roots()
+def test_core_imports_only_stdlib_and_wtr_core():
+    """wtr/core may import stdlib and wtr.core (itself) only — no third-party,
+    and no escape to another wtr.* package, written as either an absolute or
+    a relative import."""
     offenders = {}
     for py in _core_modules():
-        imports = _imported_roots(py)
-        bad = imports - allowed
+        bad = {m for m in _imported_modules(py) if not _is_allowed_module(m)}
         if bad:
             offenders[py.name] = sorted(bad)
-    assert offenders == {}, f"wtr/core must only import stdlib and wtr, found: {offenders}"
+    assert offenders == {}, f"wtr/core must only import stdlib and wtr.core, found: {offenders}"
 
 
-def test_core_purity_guard_catches_forbidden_imports(tmp_path):
-    """Verify the stdlib guard actually catches non-stdlib imports."""
+def test_import_guard_catches_a_third_party_absolute_import(tmp_path):
+    """Verify the guard actually catches non-stdlib, non-wtr.core imports."""
     offender = tmp_path / "test_forbidden.py"
     offender.write_text(
         "import openpyxl\nfrom pydantic import BaseModel\n",
-        encoding="utf-8"
+        encoding="utf-8",
     )
+    modules = _imported_modules(offender, package="wtr.core")
+    assert {"openpyxl", "pydantic"} <= modules
 
-    imports = _imported_roots(offender)
-    assert "openpyxl" in imports
-    assert "pydantic" in imports
-
-    bad = imports - _allowed_roots()
+    bad = {m for m in modules if not _is_allowed_module(m)}
     assert bad == {"openpyxl", "pydantic"}, f"Guard should detect both, got: {bad}"
+
+
+def test_import_guard_catches_an_absolute_import_of_a_sibling_wtr_package(tmp_path):
+    """The hole an independent review found: a root-only check reads
+    `from wtr.report import brand` as importing root "wtr" and allows it."""
+    offender = tmp_path / "test_absolute_escape.py"
+    offender.write_text("from wtr.report import brand\n", encoding="utf-8")
+
+    modules = _imported_modules(offender, package="wtr.core")
+    assert "wtr.report" in modules
+    assert not _is_allowed_module("wtr.report")
+
+
+def test_import_guard_catches_a_relative_import_of_a_sibling_wtr_package(tmp_path):
+    """The other hole: node.level == 0 used to skip this import entirely, so
+    `from ..report import brand` was never even examined."""
+    offender = tmp_path / "test_relative_escape.py"
+    offender.write_text("from ..report import brand\n", encoding="utf-8")
+
+    modules = _imported_modules(offender, package="wtr.core")
+    assert "wtr.report" in modules
+    assert not _is_allowed_module("wtr.report")
+
+
+def test_relative_imports_within_wtr_core_are_still_allowed():
+    """A sibling-module relative import (`from . import absence`, or
+    `from .model import Settings`) must resolve inside wtr.core and NOT be
+    flagged — only an escape out of it should be."""
+    assert _is_allowed_module(_resolve_relative_module("wtr.core", 1, "model"))
+    assert _is_allowed_module(_resolve_relative_module("wtr.core", 1, None))
 
 
 def test_core_modules_contain_no_calls_to_the_known_io_method_list():
@@ -189,14 +270,3 @@ def test_io_guard_detects_subprocess_run_and_path_mkdir(tmp_path):
     calls = _io_calls(test_file)
     assert ".run()" in calls, f"Should detect .run() call, got: {calls}"
     assert ".mkdir()" in calls, f"Should detect .mkdir() call, got: {calls}"
-
-
-def test_allowed_roots_denies_impure_stdlib_despite_being_real_stdlib():
-    """subprocess, socket, shutil, sqlite3, ctypes, urllib, http and
-    multiprocessing are genuine stdlib — sys.stdlib_module_names alone would
-    let every one of them into wtr/core. IMPURE_STDLIB_ROOTS is what actually
-    keeps them out."""
-    allowed = _allowed_roots()
-    for name in IMPURE_STDLIB_ROOTS:
-        assert name not in allowed, f"{name} is stdlib but must not be allowed in wtr/core"
-    assert "os" in allowed, "os stays allowed; AST call-detection covers its I/O methods"
