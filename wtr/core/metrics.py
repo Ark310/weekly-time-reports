@@ -7,7 +7,8 @@ from datetime import date, timedelta
 
 from wtr.core.absence import absence_by_user, absent_days
 from wtr.core.calendar import (
-    holiday_dates, monday_of, prior_windows, regular_days, week_label, week_window,
+    holiday_dates, ignored_reason, monday_of, prior_windows, regular_days, week_label,
+    week_window,
 )
 from wtr.core.model import (
     Absence, CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow, MemberRow,
@@ -65,6 +66,21 @@ def sunday_hours(
         r.duration for r in rows
         if r.day == sunday and alias_map.get((r.user or "").strip().lower()) is not None
     ))
+
+
+def _calendar_ignored_deviations(
+    ignored: Sequence[CalendarEntry], settings: Settings,
+) -> list[Deviation]:
+    """One deviation per in-window calendar entry that regular_days() excluded
+    for an unrecognised entry_type or a location outside holiday_locations —
+    naming the entry, its date, its location and why it was excluded."""
+    return [
+        Deviation(
+            "calendar_entry_ignored", entry.name,
+            f"{entry.day.isoformat()} ({entry.location!r}, type {entry.entry_type!r}): "
+            f"{ignored_reason(entry, settings)}; excluded from Regular Days")
+        for entry in ignored
+    ]
 
 
 def member_row(
@@ -137,7 +153,9 @@ def _averages_for_window(
     grid, grid_devs = hours_grid(rows, window, alias_map)
     holidays = holiday_dates(window, calendar_entries, settings)
     absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
-    regular = regular_days(window, calendar_entries, settings).value
+    reg = regular_days(window, calendar_entries, settings)
+    regular = reg.value
+    calendar_devs = _calendar_ignored_deviations(reg.ignored, settings)
 
     out: dict[str, float | None] = {}
     for user in usernames:
@@ -152,7 +170,7 @@ def _averages_for_window(
             continue
         row = member_row(user, "", user_hours, user_absences, regular, settings)
         out[user] = row.average
-    return out, list(grid_devs) + list(leave_devs)
+    return out, list(grid_devs) + list(leave_devs) + calendar_devs
 
 
 def build_report(
@@ -235,7 +253,8 @@ def build_report(
         ))
 
     # --- deviations: current week first, then history windows (most recent first)
-    deviations = list(grid_devs) + list(leave_devs)
+    deviations = list(grid_devs) + list(leave_devs) + \
+        _calendar_ignored_deviations(reg.ignored, settings)
     sunday_total = sunday_hours(ledger_rows, monday, alias_map)
     if sunday_total > 0:
         deviations.append(Deviation(

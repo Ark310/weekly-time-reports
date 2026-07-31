@@ -141,6 +141,25 @@ def test_the_report_window_dates_appear():
     assert ws.cell(row=to_row, column=2).value == "2026-01-31"
 
 
+def test_calendar_entries_ignored_section_has_an_explicit_empty_case():
+    ws = sheet_of(build())
+    row = find_section_header_row(ws, "Calendar entries ignored")
+    content_row = row + 1
+    assert "none" in str(ws.cell(row=content_row, column=1).value)
+
+
+def test_calendar_entries_ignored_are_listed_when_present():
+    feb2 = date(2026, 2, 2)
+    entry = CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "OFFSHORE")
+    ws = sheet_of(build(monday=feb2, calendar_entries=[entry],
+                        ledger_rows=[LedgerRow("oakes", feb2, 7.0)]))
+
+    row = find_section_header_row(ws, "Calendar entries ignored")
+    content_row = row + 1
+    assert ws.cell(row=content_row, column=1).value == "Kashmir Day"
+    assert "OFFSHORE" in str(ws.cell(row=content_row, column=2).value)
+
+
 def test_no_deviations_still_produces_an_explicit_line():
     """Empty deviations must say 'none' in column 1, not leave an unlabeled blank."""
     ws = sheet_of(build())

@@ -194,6 +194,31 @@ def test_history_window_anomalies_are_tagged_with_their_week_label():
     assert rep.deviations.index(current_dev) < rep.deviations.index(history_dev)
 
 
+def test_calendar_entries_ignored_reach_the_deviation_log_and_do_not_move_regular_days():
+    """A location that misses the exact-match test (here, wrong case) must not
+    silently keep Regular Days at baseline with nothing to explain it."""
+    feb2 = date(2026, 2, 2)
+    entry = CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "OFFSHORE")
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0, feb2)], leaves=[],
+                       calendar_entries=[entry], roster=ROSTER, monday=feb2, settings=S)
+
+    dev = next(d for d in rep.deviations if d.kind == "calendar_entry_ignored")
+    assert dev.subject == "Kashmir Day"
+    assert "2026-02-05" in dev.detail and "OFFSHORE" in dev.detail
+    assert all(m.regular_days == pytest.approx(4.86) for m in rep.members)
+
+
+def test_calendar_entries_ignored_in_a_prior_window_are_tagged_with_that_week():
+    """Prior windows run through the identical pipeline, so a bad calendar
+    entry there must not go missing just because it isn't in the current week."""
+    entry = CalendarEntry("Bad Loc", "Holiday", date(2026, 1, 19), "OFFSHORE")
+    rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0)], leaves=[],
+                       calendar_entries=[entry], roster=ROSTER, monday=JAN26, settings=S)
+
+    dev = next(d for d in rep.deviations if d.kind == "calendar_entry_ignored")
+    assert dev.subject == "[01-19 to 01-24] Bad Loc"
+
+
 def test_settings_used_is_recorded_on_the_report():
     custom = Settings(regular_days_baseline=5.0, standard_hours=8.0)
     rep = build_report(ledger_rows=[hrs("oakes", 0, 8.0)], leaves=[],

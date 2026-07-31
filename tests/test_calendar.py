@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from wtr.core.calendar import (
-    RegularDays, holiday_dates, monday_of, prior_windows, regular_days,
+    RegularDays, holiday_dates, ignored_reason, monday_of, prior_windows, regular_days,
     week_label, week_window,
 )
 from wtr.core.model import CalendarEntry, Settings
@@ -98,6 +98,41 @@ def test_working_day_adds_a_day():
 def test_a_working_day_offsets_a_holiday_in_the_same_week():
     entries = [hol(date(2026, 1, 28)), workday(date(2026, 1, 31))]
     assert regular_days(week_window(JAN26), entries, S).value == pytest.approx(4.86)
+
+
+def test_ignored_captures_a_location_that_does_not_exactly_match_and_leaves_value_unchanged():
+    """A wrongly-cased or unlisted location must not silently keep Regular Days
+    at baseline with no trace — it must land in `ignored`."""
+    entry = hol(date(2026, 2, 5), "OFFSHORE")     # wrong case; exact match required
+    got = regular_days(week_window(FEB2), [entry], S)
+    assert got.value == pytest.approx(4.86)        # baseline unchanged — never matched
+    assert got.ignored == [entry]
+
+
+def test_ignored_captures_an_unrecognised_entry_type():
+    entry = CalendarEntry("Public Holiday", "Public Holiday", date(2026, 2, 5), "Offshore")
+    got = regular_days(week_window(FEB2), [entry], S)
+    assert got.value == pytest.approx(4.86)
+    assert got.ignored == [entry]
+
+
+def test_ignored_entries_outside_the_window_are_not_reported():
+    entry = CalendarEntry("Other week", "Public Holiday", date(2026, 3, 20), "Offshore")
+    got = regular_days(week_window(FEB2), [entry], S)
+    assert got.ignored == []
+
+
+def test_ignored_reason_distinguishes_location_from_entry_type_mismatches():
+    location_miss = hol(date(2026, 2, 5), "Karachi Office")
+    type_miss = CalendarEntry("X", "Public Holiday", date(2026, 2, 5), "Offshore")
+    assert "location" in ignored_reason(location_miss, S)
+    assert "entry_type" in ignored_reason(type_miss, S)
+
+
+def test_matching_entries_do_not_also_appear_in_ignored():
+    entry = hol(date(2026, 2, 5), "Offshore")
+    got = regular_days(week_window(FEB2), [entry], S)
+    assert got.ignored == []
 
 
 def test_holiday_dates_returns_only_applicable_in_window_holidays():

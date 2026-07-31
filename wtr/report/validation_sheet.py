@@ -71,6 +71,19 @@ def write_validation_sheet(workbook: Workbook, report: WeeklyReport) -> Workshee
             row += 1
     row += 1
 
+    row = _section(ws, row, "Calendar entries ignored")
+    ignored = [d for d in report.deviations if d.kind == "calendar_entry_ignored"]
+    if not ignored:
+        ws.cell(row=row, column=1,
+                value="none — every in-window calendar entry matched a recognised type and location")
+        row += 1
+    else:
+        for dev in ignored:
+            ws.cell(row=row, column=1, value=dev.subject)
+            ws.cell(row=row, column=2, value=dev.detail)
+            row += 1
+    row += 1
+
     row = _section(ws, row, "Company-wide figures (before any selection)")
     ws.cell(row=row, column=1, value="Company-wide grand total")
     ws.cell(row=row, column=2, value=round(report.company_wide.get("grand_total", 0.0), 2))
