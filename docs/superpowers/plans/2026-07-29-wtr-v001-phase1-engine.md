@@ -1164,6 +1164,23 @@ def _dates_in(record: LeaveRecord) -> Iterable[date]:
         day += timedelta(days=1)
 
 
+def _touches_window(record: LeaveRecord, window: Sequence[date]) -> bool:
+    """Does this record's span overlap the window at all?
+
+    Every deviation is gated on this, not just the unknown-user one. `build_report`
+    calls `absence_by_user` four times per report — the current week plus three
+    history windows — with the same full leave list, so an ungated deviation would
+    emit four copies per report and keep doing so on every future report.
+
+    Endpoints are normalised with min/max so a reversed range can still be located
+    even though it cannot be iterated. O(1), so a far-future `to_date` typo costs
+    nothing — iterating to answer this question would walk ~27,000 days.
+    """
+    start = min(record.from_date, record.to_date)
+    end = max(record.from_date, record.to_date)
+    return start <= window[-1] and end >= window[0]
+
+
 def absence_by_user(
     leaves: Iterable[LeaveRecord],
     window: Sequence[date],
@@ -1186,15 +1203,15 @@ def absence_by_user(
 
     for record in leaves:
         if record.to_date < record.from_date:
-            deviations.append(Deviation(
-                "bad_leave_range", record.user,
-                f"to_date {record.to_date} precedes from_date {record.from_date}; skipped"))
+            if _touches_window(record, window):
+                deviations.append(Deviation(
+                    "bad_leave_range", record.user,
+                    f"to_date {record.to_date} precedes from_date {record.from_date}; skipped"))
             continue
 
         user = alias_map.get((record.user or "").strip().lower())
         if user is None:
-            # Only flag if it could actually have mattered for this window.
-            if any(d in in_window for d in _dates_in(record)):
+            if _touches_window(record, window):
                 deviations.append(Deviation(
                     "unknown_leave_user", record.user,
                     f"{record.leave_type} {record.from_date}..{record.to_date} "
@@ -1204,9 +1221,12 @@ def absence_by_user(
         key = (record.leave_type or "").strip().lower()
         label = LEAVE_LABELS.get(key)
         if label is None:
-            deviations.append(Deviation(
-                "unknown_leave_type", f"{user} {record.leave_type!r}",
-                "unrecognised leave type; counted as a full day"))
+            # Only the DEVIATION is conditional. The record is still counted as a
+            # full day below — suppressing noise must never suppress a number.
+            if _touches_window(record, window):
+                deviations.append(Deviation(
+                    "unknown_leave_type", f"{user} {record.leave_type!r}",
+                    "unrecognised leave type; counted as a full day"))
             label = "ON LEAVE"
         weight = settings.half_day_weight if key == HALF_DAY else 1.0
 
