@@ -2,9 +2,11 @@
 
 Two hard-won rules from recon:
 
-1. Pager selectors differ per page. The leaves table's buttons carry
-   aria-label="Next page"; the users table's carry title="Next". A single
-   shared assumption silently fails on one of them.
+1. Pager selectors differ per page. Three pages, three separately observed
+   labellings: the leaves table's buttons carry aria-label="Next page"; both
+   the holidays and users tables carry title="Next". A single shared assumption
+   breaks on the leaves page. Every constant must be pinned to a recon line;
+   none may be inferred from a sibling page.
 2. Read cells by HEADER NAME, never by position. Ledger exports have appeared
    with 14, 16 and 18 columns and differing extras.
 """
@@ -42,4 +44,4 @@ class PagerSelectors:
 
 LEAVES_PAGER = PagerSelectors(next_label="Next page", by="aria-label")
 USERS_PAGER = PagerSelectors(next_label="Next", by="title")
-HOLIDAYS_PAGER = PagerSelectors(next_label="Next page", by="aria-label")
+HOLIDAYS_PAGER = PagerSelectors(next_label="Next", by="title")

@@ -37,11 +37,33 @@ def test_cell_strips_whitespace():
     assert cell(["  Half Day  "], idx, "Type") == "Half Day"
 
 
-def test_the_three_observed_pagers_differ_as_recon_recorded():
-    """Leaves pages by aria-label, users by title. Not interchangeable."""
+def test_each_pager_matches_exactly_what_recon_observed():
+    """All three are pinned to an observed value — none may be inferred.
+
+    A wrong pager is SILENT: the button is simply not found, pagination stops
+    after page one, and the harvest looks successful with a fraction of the rows.
+
+    Sources, docs/recon/2026-07-29-portal-recon.md:
+      line  98 — leaves   /timeledger/user-holidays : aria-label "Next page"
+      line 111 — holidays /timeledger/holidays      : title "Next"  (explicitly
+                 recorded as *different from the leaves page*)
+      line 136 — users    /admin/users              : title "Next"
+    """
     assert LEAVES_PAGER == PagerSelectors(next_label="Next page", by="aria-label")
+    assert HOLIDAYS_PAGER == PagerSelectors(next_label="Next", by="title")
     assert USERS_PAGER == PagerSelectors(next_label="Next", by="title")
-    assert HOLIDAYS_PAGER.by in {"aria-label", "title"}
+
+
+def test_leaves_pages_differently_from_the_other_two():
+    """The distinction that makes per-page adapters necessary at all.
+
+    Holidays and users happen to share a shape; leaves does not. Asserting the
+    inequality directly means a future edit that collapses them into one shared
+    constant fails here instead of silently truncating a harvest.
+    """
+    assert LEAVES_PAGER != HOLIDAYS_PAGER
+    assert LEAVES_PAGER.selector() != USERS_PAGER.selector()
+    assert HOLIDAYS_PAGER == USERS_PAGER
 
 
 def test_pager_selector_builds_a_playwright_selector():
