@@ -328,7 +328,7 @@ Path mirrors the existing tree, with a consistent filename that is overridable p
 | B–H day cells, Grand Total | values | pivot output |
 | `I` Regular Days | value | resolved from the holiday calendar, which Excel cannot see |
 | `J` Absent days | **value** | derived from dated leave records — this *is* the fix. A `COUNTIF` over marker text is the bug being removed |
-| `K` Days Reported | `=I4-J4` | |
+| `K` Days Reported | `=MAX(I4-J4,0)` | the floor must be **in the formula**, not only in the model — writing `=I4-J4` lets Excel recompute `−0.14` for a fully-absent member and the Grand Total `SUM` absorbs it |
 | `L` Expected Hours | `=K4*7` | |
 | `M` Average | `=H4/K4`, or literal `N/A` when `K = 0` | |
 | `T` Team Count | `=COUNT(M4:M9)` | `COUNT` counts numeric cells and ignores the `N/A` text, so it expresses "members with a numeric average" natively |
