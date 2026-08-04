@@ -81,7 +81,7 @@ This is a **pure move**. No behaviour changes, no signature changes. The point i
 
 - [ ] **Step 1: Confirm the baseline before touching anything**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `144 passed`. Record the number — it must be identical at the end.
 
 - [ ] **Step 2: Create `wtr/core/assemble.py` by moving the assembly functions**
@@ -132,7 +132,7 @@ Remove imports the moved functions took with them. `metrics.py` should still imp
 
 - [ ] **Step 5: Run the suite — the count must be exactly the baseline**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `144 passed`. **A different number means this was not a pure move.** If anything fails, the move was not clean — fix it rather than adjusting a test.
 
 Also confirm the purity guard still sees six core modules (it asserts the expected module names are present; `assemble.py` is new, so check whether `EXPECTED_MODULES` in `tests/test_core_purity.py` needs `assemble.py` added — if the assertion is `found >= EXPECTED`, a new file is fine, but read it and be sure).
@@ -432,7 +432,7 @@ playwright>=1.40.0
 keyring>=24.0.0
 ```
 
-`pytest.ini` — register the live marker and deselect it by default:
+`pytest.ini` **already exists** with `testpaths`, `python_files` and `addopts = -q`. **Do not overwrite it** — make the two minimal edits: extend `addopts`, and add the `markers` block. Result:
 
 ```ini
 [pytest]
@@ -442,6 +442,10 @@ addopts = -q -m "not live"
 markers =
     live: hits the real portal; opt in with -m live
 ```
+
+Note `addopts` already carries `-q`, so run the suite as plain `python -m pytest tests/`. Adding another `-q` makes pytest doubly quiet and **suppresses the passed-count line**, which makes the count impossible to read.
+
+`requirements.txt` already lists `openpyxl>=3.1.0` and `pytest>=7.4.0`. **Append** to it; do not rewrite it.
 
 `wtr/store/creds.py`:
 
@@ -608,7 +612,7 @@ def test_login_succeeds_against_the_real_portal():
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `150 passed` (144 + 6 new). The live test must be **deselected**, not run — confirm the count does not include it.
 
 Then confirm the live test is reachable when asked for: `python -m pytest -m live --collect-only -q` should list exactly one test. **Do not run it** unless the controller asks — it hits a production portal.
@@ -780,7 +784,7 @@ HOLIDAYS_PAGER = PagerSelectors(next_label="Next", by="title")
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `157 passed`
 
 - [ ] **Step 5: Commit**
@@ -1043,7 +1047,7 @@ def test_ytd_export_downloads_the_full_set(tmp_path):
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `163 passed` (live still deselected)
 
 - [ ] **Step 5: Commit**
@@ -1230,7 +1234,7 @@ Note this imports `read_all_rows` from `wtr.portal.table`, which Task 7 creates.
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `python -m pytest tests/test_portal_leaves.py -v`
-Expected: PASS. Then `python -m pytest tests/ -q` → `171 passed`.
+Expected: PASS. Then `python -m pytest tests/` → `171 passed`.
 
 If the suite errors on collecting `tests/test_portal_leaves.py` because `wtr.portal.table` does not exist yet, move the `read_all_rows` import inside `fetch_leaves` as a local import and note it in your report — the parse functions must be testable before the scraping helper exists.
 
@@ -1465,7 +1469,7 @@ def _wait_for_change(view: Any, key_at: int, before: str | None) -> bool:
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `176 passed`
 
 - [ ] **Step 5: Commit**
@@ -1628,7 +1632,7 @@ def fetch_holidays(browser: PortalBrowser
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `182 passed`
 
 - [ ] **Step 5: Commit**
@@ -1816,7 +1820,7 @@ def fetch_users(browser: PortalBrowser) -> tuple[list[PortalUser], list[Deviatio
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `188 passed`
 
 - [ ] **Step 5: Commit**
@@ -2203,7 +2207,7 @@ def merge_portal_users(existing: Sequence[RosterEntry],
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `201 passed`
 
 - [ ] **Step 5: Commit**
@@ -2497,7 +2501,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/ -q`
+Run: `python -m pytest tests/`
 Expected: `208 passed`
 
 - [ ] **Step 5: Verify the CLI's help works without a browser**
