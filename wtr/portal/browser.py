@@ -21,11 +21,21 @@ class PortalBrowser:
 
     def open(self) -> "PortalBrowser":
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(
-            headless=self.headless, channel="chrome")
-        self.context = self._browser.new_context(
-            accept_downloads=True, ignore_https_errors=True)
-        self.context.set_default_timeout(self.timeout_ms)
+        try:
+            self._browser = self._pw.chromium.launch(
+                headless=self.headless, channel="chrome")
+            # accept_downloads is required: the ledger adapter captures an
+            # Export CSV download on this context. TLS verification is NOT
+            # disabled — we submit real credentials over this connection.
+            self.context = self._browser.new_context(accept_downloads=True)
+            self.context.set_default_timeout(self.timeout_ms)
+        except Exception:
+            # When __enter__ raises, Python never calls __exit__, so close()
+            # would never run and the driver subprocess would leak. This is a
+            # realistic path, not a theoretical one: channel="chrome" needs a
+            # real Google Chrome install, separate from `playwright install`.
+            self.close()
+            raise
         return self
 
     def new_page(self) -> Page:
