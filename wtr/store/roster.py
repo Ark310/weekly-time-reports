@@ -145,13 +145,24 @@ def merge_portal_users(existing: Sequence[RosterEntry],
             f"{user.display_name!r} is on the portal but not the roster; "
             f"department unknown, excluded until you set one"))
 
-    portal_names = {u.username for u in users}
-    for entry in existing:
-        if entry.username not in portal_names:
-            deviations.append(Deviation(
-                "roster_not_in_portal", entry.username,
-                "on the roster but not in the portal's Contoso user list; "
-                "kept, since historical hours still count"))
+    if not users and existing:
+        # An empty portal list is a FETCH failure, not everyone leaving the
+        # company. Flagging all 56 roster members individually would bury the
+        # actual problem under 56 misleading "this person is gone" lines, which
+        # matters most on the first real run, where these deviations are printed.
+        deviations.append(Deviation(
+            "roster_portal_list_empty", "roster",
+            f"the portal's Contoso user list came back empty while the stored "
+            f"roster holds {len(existing)} member(s); the harvest probably "
+            f"failed. No member was dropped and no per-member flag was raised."))
+    else:
+        portal_names = {u.username for u in users}
+        for entry in existing:
+            if entry.username not in portal_names:
+                deviations.append(Deviation(
+                    "roster_not_in_portal", entry.username,
+                    "on the roster but not in the portal's Contoso user list; "
+                    "kept, since historical hours still count"))
 
     merged.sort(key=lambda e: e.username.lower())
     return merged, deviations

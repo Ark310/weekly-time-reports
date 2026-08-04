@@ -87,11 +87,36 @@ def test_merge_never_overwrites_a_department_you_have_already_set():
 
 
 def test_merge_flags_a_roster_member_the_portal_no_longer_lists():
-    """m.peyton logged time but had no Contoso user record -- a real case."""
-    existing = [RosterEntry("m.peyton", "M Peyton", "Deployment")]
+    """m.peyton logged time but had no Contoso user record -- a real case.
+
+    The portal list here is non-empty (moretti IS on it), so this exercises
+    "the portal lacks THIS member" -- a different failure mode from "the
+    portal list came back empty", which has its own test below and its own
+    deviation kind.
+    """
+    existing = [RosterEntry("m.peyton", "M Peyton", "Deployment"),
+                RosterEntry("moretti", "Moretti Zion", "Development")]
+    users = [PortalUser("moretti", "Moretti Zion", CONTOSO, True)]
+    merged, devs = merge_portal_users(existing, users)
+    not_in_portal = [d for d in devs if d.kind == "roster_not_in_portal"]
+    assert len(not_in_portal) == 1
+    assert not_in_portal[0].subject == "m.peyton"
+    assert {e.username for e in merged} == {"m.peyton", "moretti"}   # both kept
+
+
+def test_merge_flags_a_wholly_empty_portal_list_as_one_signal_not_per_member():
+    """An empty portal list is a FETCH failure (the Task 12 harvest went
+    wrong), not every roster member leaving the company overnight. It must
+    produce exactly one roster_portal_list_empty deviation -- never a
+    roster_not_in_portal per member -- and every existing member must still
+    be kept."""
+    existing = [RosterEntry("m.peyton", "M Peyton", "Deployment"),
+                RosterEntry("moretti", "Moretti Zion", "Development")]
     merged, devs = merge_portal_users(existing, [])
-    assert any(d.kind == "roster_not_in_portal" for d in devs)
-    assert {e.username for e in merged} == {"m.peyton"}   # kept, not dropped
+    assert len(devs) == 1
+    assert devs[0].kind == "roster_portal_list_empty"
+    assert not any(d.kind == "roster_not_in_portal" for d in devs)
+    assert {e.username for e in merged} == {"m.peyton", "moretti"}
 
 
 def test_merge_flags_a_missing_member_even_when_other_users_are_present():

@@ -14,7 +14,9 @@
 
 ## Execution Order
 
-**Execute in this order: 1, 2, 3, 4, 7, 6, 8, 9, 10, 11, 12.**
+**Execute in this order: 1, 2, 3, 4, 7, 6, 8, 9, 5, 10, 11, 12.**
+
+(An earlier version of this line omitted Task 5 entirely — eleven entries for twelve tasks. Task 5 is the ledger adapter, the project's primary data source. It depends only on Task 3's browser and the existing `wtr.core.normalize`, so its position is flexible, but it must not be dropped.)
 
 Task 6 (`leaves.py`) imports `read_all_rows` from `wtr.portal.table`, which Task 7 creates. Task 7 depends on nothing from Task 6, so running 7 first removes the forward reference entirely. Numbering is left as-is so task numbers stay stable in reviews and the ledger.
 
