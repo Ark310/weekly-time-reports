@@ -115,7 +115,10 @@ from wtr.core.model import (
     CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow, MemberRow,
     RosterEntry, Settings, WeeklyReport,
 )
+from wtr.core.normalize import build_alias_map
 ```
+
+`build_report` calls `build_alias_map`, so `wtr.core.normalize` belongs in this top-level block. Keep it at module scope — `normalize.py` imports only from `wtr.core.model`, so there is no circular-import risk, and a function-local import would be a change to a body this step says to move unchanged.
 
 Trim any import the moved code does not actually use — an unused import here is dead weight the linter will flag.
 
