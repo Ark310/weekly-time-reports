@@ -1259,7 +1259,8 @@ so no full-name mapping is needed."
 
 **Interfaces:**
 - Consumes: `paging.PagerSelectors`.
-- Produces: `wtr.portal.table.read_all_rows(page, *, key_header: str, pager: PagerSelectors, rows_per_page: str = "100", max_pages: int = 40) -> tuple[list[str], list[list[str]]]` — headers and all rows across every page.
+- Produces: `wtr.portal.table.read_all_rows(page, *, key_header: str, pager: PagerSelectors, rows_per_page: str = "100", max_pages: int = 40, adapter: str = "playwright") -> tuple[list[str], list[list[str]]]` — headers and all rows across every page.
+  - `adapter="fake"` lets the paging loop be tested against a stand-in object with no browser; the default drives a real Playwright `Page`. Tasks 6, 8 and 9 all call it with the default and never pass `adapter`.
 
 **Two rules this must obey**, both learned by breaking them during recon:
 1. Set rows-per-page with Playwright's `select_option`, never by assigning `select.value` and dispatching a synthetic `change` — that made the pager vanish from the DOM entirely.
