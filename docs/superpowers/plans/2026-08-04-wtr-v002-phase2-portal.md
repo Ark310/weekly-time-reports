@@ -2605,8 +2605,13 @@ Expected: login succeeds and the YTD export returns more than 1,000 records.
 Run:
 
 ```bash
-python -m wtr --week 2026-01-26 --output "C:/Users/USER/AppData/Local/Temp/wtr-firstrun"
+python -m wtr --week 2026-01-26 --show-browser \
+  --output "C:/Users/USER/AppData/Local/Temp/wtr-firstrun"
 ```
+
+**`--show-browser` is required for this run**, at the user's explicit request: a visible Chrome window so they can watch what is clicked. The first run against `/admin/users` — whose row actions are `Edit User` and `Delete User` — is the one worth watching directly rather than trusting from code review alone.
+
+Write the output to the temp path above, **never into `Sample Output/`** — the published sheets are the reference we reconcile against and must not be overwritten.
 
 Chosen because `Sample Output/January 2026/January 25 - 31/Jan 25 - 31.xlsx` is the week with the richest recon evidence: 48 of 50 per-user totals already reconcile, and it contains the `"HALF DAYS"` hand-overrides, `slena`'s full-week leave, and the `Duarte.Patel`/`A.Patel` rename.
 
