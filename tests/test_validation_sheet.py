@@ -4,7 +4,7 @@ from datetime import date
 
 from openpyxl import Workbook
 
-from wtr.core.metrics import build_report
+from wtr.core.assemble import build_report
 from wtr.core.model import CalendarEntry, LedgerRow, RosterEntry, Settings, WeeklyReport
 from wtr.report.validation_sheet import write_validation_sheet
 

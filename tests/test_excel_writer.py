@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from wtr.core.metrics import build_report
+from wtr.core.assemble import build_report
 from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow, RosterEntry, Settings
 from wtr.report.excel_writer import write_general_report, write_workbook
 

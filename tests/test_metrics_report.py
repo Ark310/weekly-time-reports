@@ -4,7 +4,8 @@ from datetime import date
 
 import pytest
 
-from wtr.core.metrics import build_report, occurrence_and_average
+from wtr.core.assemble import build_report
+from wtr.core.metrics import occurrence_and_average
 from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow, RosterEntry, Settings
 
 S = Settings()
@@ -266,7 +267,7 @@ def test_averages_for_window_docstring_states_the_na_residual_honestly():
     """Item 9: the residual must be documented where the ambiguity actually
     lives, not asserted away — a None here cannot distinguish 'no data' from
     'employed and logged nothing', and the docstring must say so."""
-    from wtr.core.metrics import _averages_for_window
+    from wtr.core.assemble import _averages_for_window
     doc = _averages_for_window.__doc__ or ""
     assert "cannot distinguish" in doc or "cannot tell" in doc
     assert "Phase 2" in doc

@@ -25,7 +25,7 @@ from openpyxl import load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from wtr.core.metrics import build_report                      # noqa: E402
+from wtr.core.assemble import build_report                     # noqa: E402
 from wtr.core.model import DeptRow, MemberRow, RosterEntry, Settings  # noqa: E402
 from wtr.core.normalize import rows_from_dicts                 # noqa: E402
 

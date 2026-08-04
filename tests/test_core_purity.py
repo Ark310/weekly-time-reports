@@ -13,7 +13,7 @@ IO_METHODS = {
     "mkdir", "unlink", "iterdir", "glob", "rmtree", "remove", "makedirs", "rename",
     "urlopen", "run", "connect",
 }
-EXPECTED_MODULES = {"model.py", "normalize.py", "calendar.py", "absence.py", "metrics.py"}
+EXPECTED_MODULES = {"model.py", "normalize.py", "calendar.py", "absence.py", "metrics.py", "assemble.py"}
 
 
 def _core_modules() -> list[Path]:
