@@ -22,6 +22,7 @@ from wtr.core.model import (
     CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow, MemberRow,
     RosterEntry, Settings, WeeklyReport,
 )
+from wtr.core.normalize import build_alias_map
 
 
 def _sunday_hours_deviation(total: float, monday: date) -> Deviation | None:
@@ -134,7 +135,6 @@ def build_report(
 
     monday = monday_of(monday)
     window = week_window(monday)
-    from wtr.core.normalize import build_alias_map
     alias_map = build_alias_map(roster)
 
     included = [e for e in roster if e.included]
