@@ -12,6 +12,14 @@
 **Recon (every portal fact below is observed, not assumed):** `docs/recon/2026-07-29-portal-recon.md`
 **Open items and corrections carried from Phase 1:** `docs/PHASE2-HANDOFF.md`
 
+## Execution Order
+
+**Execute in this order: 1, 2, 3, 4, 7, 6, 8, 9, 10, 11, 12.**
+
+Task 6 (`leaves.py`) imports `read_all_rows` from `wtr.portal.table`, which Task 7 creates. Task 7 depends on nothing from Task 6, so running 7 first removes the forward reference entirely. Numbering is left as-is so task numbers stay stable in reviews and the ledger.
+
+**Test counts in each task's verification step are indicative, not binding.** The binding requirements are: no existing test is deleted or weakened, and the whole suite is green. If your count differs from the number written, report the actual number — do not adjust a test to reach the printed one.
+
 ## Global Constraints
 
 - Python **3.12**. Type hints on all public functions; `from __future__ import annotations` at the top of every module.
@@ -168,7 +176,7 @@ def test_rendered_values_come_from_the_workbook_not_the_model(tmp_path):
     from datetime import date, timedelta
     from wtr.core.assemble import build_report
     from wtr.core.model import LeaveRecord, LedgerRow, RosterEntry, Settings
-    from wtr.report.excel_writer import write_workbook
+    from wtr.report.excel_writer import NA, write_workbook
     from scripts.replay_samples import rendered_member_values
 
     monday = date(2026, 1, 26)
@@ -184,7 +192,7 @@ def test_rendered_values_come_from_the_workbook_not_the_model(tmp_path):
     assert "slena" in values
     # K is emitted as =MAX(I-J,0); evaluate it from the sheet's own I and J.
     assert values["slena"]["K"] >= 0.0
-    assert values["slena"]["M"] == "N/A"
+    assert values["slena"]["M"] == NA
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -226,12 +234,17 @@ def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None
     """
     wb = load_workbook(path, data_only=False)
     ws = wb["General Report"]
+    # Skip department and Grand Total rows STRUCTURALLY, reusing the same helper
+    # read_general_report uses on the legacy sheets — they carry an N and/or T
+    # formula. Do not introduce a hardcoded department-label set: department names
+    # come from the roster and would drift out of sync.
+    skip_rows = set(_formula_rows(ws))
     out: dict[str, dict[str, float | str | None]] = {}
     for r in range(3, ws.max_row + 1):
         name = ws.cell(row=r, column=1).value
         if not isinstance(name, str) or not name.strip():
             continue
-        if name.strip() in DEPT_LABELS or ws.cell(row=r, column=9).value is None:
+        if r in skip_rows or ws.cell(row=r, column=9).value is None:
             continue          # department or Grand Total row: no Regular Days cell
         row_values = {"I": float(ws.cell(row=r, column=9).value or 0.0),
                       "J": float(ws.cell(row=r, column=10).value or 0.0)}
@@ -254,6 +267,8 @@ def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None
 
 Run: `python -m pytest tests/test_replay_harness.py -v`
 Expected: PASS
+
+**Verify `_formula_rows` actually classifies our own workbook.** It was written against the legacy sample sheets. Print the rows it skips for a workbook this engine wrote and confirm they are exactly the department rows plus the Grand Total row — not a member row, and not nothing at all. If it does not classify our output correctly, say so in your report and extend it rather than falling back to a label set.
 
 - [ ] **Step 5: Wire it into the replay and prove it bites**
 
@@ -2296,7 +2311,8 @@ def output_path(root: Path, window: Sequence[date]) -> Path:
     start, end = window[0], window[-1]
     month_dir = f"{MONTHS[start.month - 1]} {start.year}"
     week_dir = f"{MONTHS[start.month - 1]} {start.day} - {end.day}"
-    name = f"Contoso Time Ledger {week_label(window).replace(' to ', ' to ')}.xlsx"
+    # week_label already returns "01-26 to 01-31" — exactly the filename form.
+    name = f"Contoso Time Ledger {week_label(window)}.xlsx"
     return Path(root) / month_dir / week_dir / name
 
 
@@ -2518,7 +2534,14 @@ git commit -m "docs: record the first real end-to-end run against the portal"
 - `Deviation(kind, subject, detail)` — the existing Phase 1 signature — is used by every adapter.
 - Task 6 imports `wtr.portal.table` before Task 7 creates it; Step 4 of Task 6 names this and gives the fallback (local import). Tasks 8 and 9 import it locally inside their fetch functions, avoiding the issue entirely.
 
-One issue found and fixed inline: Task 11's `output_path` originally built the filename from `week_label` with a `.replace()` that did nothing. The label is already `01-26 to 01-31`, so the call is now plain; the redundant replace is left visible in the code block **as written** — an implementer should simplify it to `f"Contoso Time Ledger {week_label(window)}.xlsx"` and say so in their report.
+**Four issues found and fixed inline** (all in this plan, found by verifying the Phase 1 interfaces the plan's code assumes rather than trusting them):
+
+1. Task 6 imported `wtr.portal.table` before Task 7 created it → **Execution Order** section added: 1, 2, 3, 4, 7, 6, 8–12.
+2. Task 2's `rendered_member_values` referenced a `DEPT_LABELS` constant **that does not exist** in `scripts/replay_samples.py`. Replaced with the existing structural `_formula_rows()` helper that `read_general_report` already uses, plus a step to verify it classifies our own writer's output.
+3. Task 2 hardcoded the string `"N/A"`; `excel_writer` exports it as `NA`. Now imported.
+4. Task 11's `output_path` built the filename with a `.replace(' to ', ' to ')` that does nothing — `week_label` already returns `01-26 to 01-31`. Now plain.
+
+Verified against the real Phase 1 code, not assumed: `Settings` (all five fields), `LedgerRow(user, day, duration)`, `LeaveRecord(user, leave_type, from_date, to_date)`, `CalendarEntry(name, entry_type, day, location)`, `RosterEntry(username, display_name, department, aliases, included)`, `Deviation(kind, subject, detail)`, `rows_from_dicts -> tuple[list[LedgerRow], list[Deviation]]`, `week_label`, `week_window` (raises on a non-Monday), `prior_windows(monday, count=3)`, `monday_of`, and `WeeklyReport.deviations` being a mutable list.
 
 ---
 
