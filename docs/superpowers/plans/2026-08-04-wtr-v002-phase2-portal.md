@@ -320,7 +320,17 @@ Expected: PASS
 
 - [ ] **Step 5: Wire it into the replay and prove it bites**
 
-In `replay()`, after building the report, also write it to a temp workbook and compare `rendered_member_values(...)` against the same expected values, reporting any divergence between the **model** comparison and the **rendered** comparison as a distinct line prefixed `[renderer]`. A model/rendered disagreement is the signal this task exists to surface.
+In `replay()`, after building the report, also write it to a temp workbook and then compare the **model's own values against the rendered values directly**:
+
+```python
+rendered = rendered_member_values(tmp_workbook)
+lines.extend(f"[renderer] {line}"
+             for _, _, line in _diff_entries(produced, rendered))
+```
+
+**Compare `produced` against `rendered`, not each of them against `expected`.** The question this check exists to answer is "does the sheet the user opens agree with the model?", and that is a direct two-way comparison. Do **not** compute the two mismatch-sets against `expected` and report the set difference: that suppresses a rendered-vs-expected mismatch on any `(name, key)` where the model *also* mismatches `expected` — which is every cell already carrying one of the documented legacy defects, roughly 94 keys on Jan 25–31 alone. A renderer bug landing on one of those cells would then be invisible everywhere, because the model-vs-sheet line only ever prints the model's value. That is the same "silent mis-evaluation" failure this task removes from the evaluator, reintroduced at the glue layer.
+
+The direct comparison also fixes the rounding false-positives without special handling: `_diff_entries`' `TOLERANCE` absorbs `round(m.average, 4)` against the raw float, and there is no `expected`-side indirection left to manufacture a spurious `[renderer]` line.
 
 Then prove it works: temporarily change the writer's K back to `f"=I{row}-J{row}"`, run the replay, confirm a `[renderer]` line appears for the fully-absent case, and restore. **Report the observed output** — a test that would pass with the defect reintroduced is the failure mode this task fixes.
 
