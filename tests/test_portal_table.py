@@ -17,18 +17,29 @@ class FakePage:
     this file, since all of them use `adapter="fake"`.
     """
 
-    def __init__(self, pages, next_enabled_for=None):
+    def __init__(self, pages, next_enabled_for=None, pager_exists=True):
         self.pages = pages
         self.page_no = 0
         self.select_calls = []
         self.next_clicks = 0
         self.wait_ticks = 0
+        self.ready_waits = 0
+        self.calls = []
+        self._pager_exists = pager_exists
         self._next_enabled_for = (next_enabled_for
                                   if next_enabled_for is not None
                                   else len(pages) - 1)
 
     # -- the surface read_all_rows uses
+    def wait_ready(self):
+        self.ready_waits += 1
+        self.calls.append("wait_ready")
+
+    def pager_present(self):
+        return self._pager_exists
+
     def table_headers(self):
+        self.calls.append("table_headers")
         return ["ID", "Type", "User"]
 
     def table_rows(self):
@@ -170,3 +181,29 @@ def test_does_not_raise_when_the_last_page_lands_exactly_on_the_cap():
     _, rows = read_all_rows(FakePage(pages), key_header="ID",
                             pager=LEAVES_PAGER, adapter="fake", max_pages=3)
     assert [r[0] for r in rows] == ["0", "1", "2"]
+
+
+def test_waits_for_the_table_before_reading_headers():
+    """Angular renders the table AFTER domcontentloaded.
+
+    Measured 500-1000 ms late on all three portal table pages. Reading headers
+    first yields [] and read_all_rows raises "table has no 'ID' column;
+    found []" -- which is exactly how the first real run failed.
+    """
+    page = FakePage([[["1", "Leave", "a"]]])
+    read_all_rows(page, key_header="ID", pager=LEAVES_PAGER, adapter="fake")
+    assert page.ready_waits == 1
+    assert page.calls.index("wait_ready") < page.calls.index("table_headers")
+
+
+def test_raises_when_the_pager_button_is_absent_entirely():
+    """An absent pager means a WRONG SELECTOR; a disabled one means exhausted.
+
+    Conflating them is silent data loss: keying the leaves pager on aria-label
+    instead of title matched zero buttons, so next_enabled() returned False,
+    the loop concluded "no more pages", and the 819-record table yielded its
+    first 100 rows while reporting success.
+    """
+    page = FakePage([[["1", "Leave", "a"]]], pager_exists=False)
+    with pytest.raises(RuntimeError, match="no pager button matched"):
+        read_all_rows(page, key_header="ID", pager=LEAVES_PAGER, adapter="fake")

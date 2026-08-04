@@ -44,12 +44,12 @@ def test_each_pager_matches_exactly_what_recon_observed():
     after page one, and the harvest looks successful with a fraction of the rows.
 
     Sources, docs/recon/2026-07-29-portal-recon.md:
-      line  98 — leaves   /timeledger/user-holidays : aria-label "Next page"
-      line 111 — holidays /timeledger/holidays      : title "Next"  (explicitly
-                 recorded as *different from the leaves page*)
-      line 136 — users    /admin/users              : title "Next"
+      leaves   /timeledger/user-holidays : title "Next page"  (VERIFIED LIVE;
+                 the recon doc said aria-label, which matched zero buttons)
+      holidays /timeledger/holidays      : title "Next"        (VERIFIED LIVE)
+      users    /admin/users              : title "Next"        (VERIFIED LIVE)
     """
-    assert LEAVES_PAGER == PagerSelectors(next_label="Next page", by="aria-label")
+    assert LEAVES_PAGER == PagerSelectors(next_label="Next page", by="title")
     assert HOLIDAYS_PAGER == PagerSelectors(next_label="Next", by="title")
     assert USERS_PAGER == PagerSelectors(next_label="Next", by="title")
 
@@ -67,5 +67,5 @@ def test_leaves_pages_differently_from_the_other_two():
 
 
 def test_pager_selector_builds_a_playwright_selector():
-    assert LEAVES_PAGER.selector() == 'button[aria-label="Next page"]'
+    assert LEAVES_PAGER.selector() == 'button[title="Next page"]'
     assert USERS_PAGER.selector() == 'button[title="Next"]'

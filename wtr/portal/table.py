@@ -34,6 +34,27 @@ class _PlaywrightAdapter:
         self.page = page
         self.pager = pager
 
+    def wait_ready(self) -> None:
+        """Wait for Angular to render the table before anything is read.
+
+        The SPA fires domcontentloaded BEFORE the table exists — measured at
+        500-1000 ms later on all three table pages. Reading headers immediately
+        returns [] and read_all_rows then raises "table has no 'ID' column;
+        found []". The rows-per-page <select> appears on the same tick, so
+        waiting for the header cells covers both.
+        """
+        self.page.wait_for_selector("table thead th", state="attached")
+
+    def pager_present(self) -> bool:
+        """Whether the pager button EXISTS, regardless of enabled state.
+
+        Absent and disabled mean opposite things and must not be conflated: a
+        disabled button means the table is exhausted, while an absent one means
+        the selector is wrong. Treating a wrong selector as "no more pages"
+        silently truncated the 819-record leaves table to its first 100 rows.
+        """
+        return bool(self.page.locator(self.pager.selector()).count())
+
     def table_headers(self) -> list[str]:
         return self.page.eval_on_selector_all(
             "table thead th", "els => els.map(e => e.textContent.trim())")
@@ -75,6 +96,7 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
     """
     view = page if adapter == "fake" else _PlaywrightAdapter(page, pager)
 
+    view.wait_ready()
     view.select_rows_per_page(rows_per_page)
     headers = view.table_headers()
     index = header_index(headers)
@@ -82,6 +104,16 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
         raise KeyError(
             f"table has no {key_header!r} column; found {sorted(index)}")
     key_at = index[key_header]
+
+    if not view.pager_present():
+        # A missing pager button is indistinguishable from an exhausted table
+        # once you only ask "is next enabled?". That conflation silently
+        # truncated the 819-record leaves table to 100 rows when this pager was
+        # keyed on aria-label instead of title. Fail loudly instead.
+        raise RuntimeError(
+            f"no pager button matched {pager.selector()!r}; the selector is "
+            f"wrong for this page, so pagination would stop after page one "
+            f"and the harvest would silently be partial")
 
     seen: set[str] = set()
     collected: list[list[str]] = []

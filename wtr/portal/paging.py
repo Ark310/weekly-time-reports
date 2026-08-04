@@ -2,11 +2,17 @@
 
 Two hard-won rules from recon:
 
-1. Pager selectors differ per page. Three pages, three separately observed
-   labellings: the leaves table's buttons carry aria-label="Next page"; both
-   the holidays and users tables carry title="Next". A single shared assumption
-   breaks on the leaves page. Every constant must be pinned to a recon line;
-   none may be inferred from a sibling page.
+1. Pager labels differ per page. All three pages key on the `title` attribute,
+   but the leaves table's next button is title="Next page" while the holidays
+   and users tables use title="Next". A single shared assumption breaks on the
+   leaves page.
+
+   These values were VERIFIED AGAINST THE LIVE PORTAL, not taken from the recon
+   notes, which recorded the leaves pager as aria-label="Next page". On the live
+   page `aria-label` is null and the attribute is `title` — the label text was
+   right, the attribute was wrong. Keying on aria-label matched zero buttons, so
+   pagination stopped after page one and the 819-record leaves table silently
+   yielded its first 100 rows. Do not "restore" any of these from the recon doc.
 2. Read cells by HEADER NAME, never by position. Ledger exports have appeared
    with 14, 16 and 18 columns and differing extras.
 """
@@ -42,6 +48,6 @@ class PagerSelectors:
         return f'button[{self.by}="{self.next_label}"]'
 
 
-LEAVES_PAGER = PagerSelectors(next_label="Next page", by="aria-label")
+LEAVES_PAGER = PagerSelectors(next_label="Next page", by="title")
 USERS_PAGER = PagerSelectors(next_label="Next", by="title")
 HOLIDAYS_PAGER = PagerSelectors(next_label="Next", by="title")
