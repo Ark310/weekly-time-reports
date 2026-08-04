@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import pytest
+
+from wtr.portal.paging import LEAVES_PAGER
+from wtr.portal.table import read_all_rows
+
+
+class FakePage:
+    """Minimal stand-in exercising the paging loop without a browser.
+
+    Mirrors the full surface `_PlaywrightAdapter` exposes to `read_all_rows`,
+    including `wait_tick()` -- the settle-and-retry hook `_wait_for_change`
+    polls after every click. A fake that omitted it (or that the loop only
+    called for the real adapter) would let rule 2 -- wait for the row key to
+    change, never sleep blindly -- go completely unexercised by every test in
+    this file, since all of them use `adapter="fake"`.
+    """
+
+    def __init__(self, pages, next_enabled_for=None):
+        self.pages = pages
+        self.page_no = 0
+        self.select_calls = []
+        self.next_clicks = 0
+        self.wait_ticks = 0
+        self._next_enabled_for = (next_enabled_for
+                                  if next_enabled_for is not None
+                                  else len(pages) - 1)
+
+    # -- the surface read_all_rows uses
+    def table_headers(self):
+        return ["ID", "Type", "User"]
+
+    def table_rows(self):
+        return self.pages[self.page_no]
+
+    def select_rows_per_page(self, value):
+        self.select_calls.append(value)
+
+    def next_enabled(self):
+        return self.page_no < self._next_enabled_for
+
+    def click_next(self):
+        self.next_clicks += 1
+        self.page_no += 1
+
+    def wait_tick(self):
+        self.wait_ticks += 1
+
+
+def test_reads_every_page_and_stops_when_next_is_disabled():
+    pages = [[["1", "Leave", "a"]], [["2", "Sick", "b"]], [["3", "Leave", "c"]]]
+    headers, rows = read_all_rows(FakePage(pages), key_header="ID",
+                                  pager=LEAVES_PAGER, adapter="fake")
+    assert headers == ["ID", "Type", "User"]
+    assert [r[0] for r in rows] == ["1", "2", "3"]
+
+
+def test_sets_rows_per_page_before_reading():
+    page = FakePage([[["1", "Leave", "a"]]])
+    read_all_rows(page, key_header="ID", pager=LEAVES_PAGER, adapter="fake")
+    assert page.select_calls == ["100"]
+
+
+def test_deduplicates_by_key_so_a_stuck_pager_cannot_double_count():
+    """If the pager reports enabled but the content never changes -- a click
+    that never actually took effect -- the loop must stop rather than spin,
+    and must not re-harvest page one's rows as if they were a new page.
+
+    `next_enabled_for=1` makes the pager claim a second page exists; `stuck`
+    gives that "second page" the exact same content as the first. Detecting
+    this requires genuinely polling via `wait_tick()` (asserted below), not
+    a single glance -- a fake that let `_wait_for_change` run once and give
+    up, or skipped it outright, would make this pass for the wrong reason.
+    """
+    stuck = [[["1", "Leave", "a"]], [["1", "Leave", "a"]]]
+    page = FakePage(stuck, next_enabled_for=1)
+    _, rows = read_all_rows(page, key_header="ID", pager=LEAVES_PAGER,
+                            adapter="fake")
+    assert [r[0] for r in rows] == ["1"]
+    # If this were 0, the stop-before-double-counting came from somewhere
+    # other than the poll-for-change loop this test is meant to exercise.
+    assert page.wait_ticks > 0
+
+
+def test_deduplicates_by_key_when_a_later_page_repeats_an_earlier_row():
+    """Direct test of the `seen`-key safety net, independent of stuck-pager
+    detection. Here the pager genuinely advances -- the first row's key
+    changes on every click, so `_wait_for_change` reports success each time
+    without retrying -- but page two happens to repeat a key page one
+    already yielded. That row must be counted once, not twice.
+    """
+    pages = [
+        [["1", "Leave", "a"], ["2", "Leave", "b"]],
+        [["2", "Leave", "b"], ["3", "Leave", "c"]],
+    ]
+    _, rows = read_all_rows(FakePage(pages, next_enabled_for=1),
+                            key_header="ID", pager=LEAVES_PAGER, adapter="fake")
+    assert [r[0] for r in rows] == ["1", "2", "3"]
+
+
+class SlowToUpdatePage(FakePage):
+    """The first row's key only changes after a couple of settle ticks --
+    modelling real DOM re-render lag between a click and the new rows
+    appearing. Proves `_wait_for_change` actually retries across multiple
+    `wait_tick()` calls, rather than checking once (or assuming success
+    without checking at all)."""
+
+    def __init__(self, pages, ticks_before_visible):
+        super().__init__(pages)
+        self._ticks_before_visible = ticks_before_visible
+        self._ticks_since_click = 0
+        self._advance_to = None
+
+    def click_next(self):
+        self.next_clicks += 1
+        self._advance_to = self.page_no + 1
+        self._ticks_since_click = 0
+
+    def table_rows(self):
+        if (self._advance_to is not None
+                and self._ticks_since_click >= self._ticks_before_visible):
+            self.page_no = self._advance_to
+            self._advance_to = None
+        return self.pages[self.page_no]
+
+    def wait_tick(self):
+        self.wait_ticks += 1
+        self._ticks_since_click += 1
+
+
+def test_wait_for_change_polls_across_settle_ticks_before_succeeding():
+    pages = [[["1", "Leave", "a"]], [["2", "Leave", "b"]]]
+    page = SlowToUpdatePage(pages, ticks_before_visible=2)
+    _, rows = read_all_rows(page, key_header="ID", pager=LEAVES_PAGER,
+                            adapter="fake")
+    assert [r[0] for r in rows] == ["1", "2"]
+    assert page.wait_ticks >= 2
+
+
+def test_raises_when_the_key_header_is_absent():
+    class NoKey(FakePage):
+        def table_headers(self):
+            return ["Type", "User"]
+
+    with pytest.raises(KeyError, match="ID"):
+        read_all_rows(NoKey([[["Leave", "a"]]]), key_header="ID",
+                      pager=LEAVES_PAGER, adapter="fake")
+
+
+def test_raises_at_max_pages_rather_than_silently_truncating():
+    """Hitting the cap while the pager still offers more pages is data loss.
+
+    Concrete scenario: if select_rows_per_page silently fails and the table
+    falls back to 10 rows a page, the 819-record leaves table needs 82 pages.
+    Returning 40 pages' worth with no signal would look like a clean harvest
+    of less than half the data -- the exact silent-truncation failure this
+    module exists to prevent. Raise instead.
+    """
+    always_more = [[[str(i), "Leave", "x"]] for i in range(50)]
+    with pytest.raises(RuntimeError, match="max_pages"):
+        read_all_rows(FakePage(always_more, next_enabled_for=99),
+                      key_header="ID", pager=LEAVES_PAGER,
+                      adapter="fake", max_pages=3)
+
+
+def test_does_not_raise_when_the_last_page_lands_exactly_on_the_cap():
+    """Exhausting the table on the final allowed page is a complete harvest."""
+    pages = [[[str(i), "Leave", "x"]] for i in range(3)]
+    _, rows = read_all_rows(FakePage(pages), key_header="ID",
+                            pager=LEAVES_PAGER, adapter="fake", max_pages=3)
+    assert [r[0] for r in rows] == ["0", "1", "2"]

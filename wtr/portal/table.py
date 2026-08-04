@@ -1,0 +1,139 @@
+"""Read an entire paginated Angular data table.
+
+Two rules, both learned by breaking them during recon:
+
+1. Set rows-per-page with Playwright's select_option, NEVER by assigning
+   select.value plus a synthetic change event. Doing the latter made the
+   pagination controls vanish from the DOM entirely.
+2. Advance by waiting for the first row's key to CHANGE, not by sleeping. A
+   fixed delay silently re-reads page one, and a harvest ends up with 100 of
+   819 rows while looking like it succeeded.
+
+`adapter="fake"` lets the paging loop be tested against a stand-in object
+with no browser; the default path drives a real Playwright Page. The two
+adapters expose the *same* surface -- including `wait_tick()`, the
+settle-and-retry hook the loop polls after every click -- so that rule 2 is
+actually exercised by the fake-adapter test suite rather than bypassed by it.
+A special case that skipped the wait for `adapter == "fake"` would leave the
+one rule this module exists to enforce untested by every test that uses it.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from wtr.portal.paging import PagerSelectors, header_index
+
+SETTLE_MS = 250
+MAX_WAIT_MS = 12_000
+
+
+class _PlaywrightAdapter:
+    """Wraps a Playwright Page in the small surface the paging loop needs."""
+
+    def __init__(self, page: Any, pager: PagerSelectors) -> None:
+        self.page = page
+        self.pager = pager
+
+    def table_headers(self) -> list[str]:
+        return self.page.eval_on_selector_all(
+            "table thead th", "els => els.map(e => e.textContent.trim())")
+
+    def table_rows(self) -> list[list[str]]:
+        return self.page.eval_on_selector_all(
+            "table tbody tr",
+            "els => els.map(tr => Array.from(tr.querySelectorAll('td'))"
+            ".map(td => td.textContent.trim()))")
+
+    def select_rows_per_page(self, value: str) -> None:
+        # select_option dispatches trusted events; a synthetic change does
+        # not -- the latter made the pager vanish from the DOM during recon.
+        select = self.page.locator("select").first
+        if select.count():
+            select.select_option(value)
+            self.page.wait_for_timeout(1_500)
+
+    def next_enabled(self) -> bool:
+        btn = self.page.locator(self.pager.selector()).first
+        return bool(btn.count()) and btn.is_enabled()
+
+    def click_next(self) -> None:
+        self.page.locator(self.pager.selector()).first.click()
+
+    def wait_tick(self) -> None:
+        self.page.wait_for_timeout(SETTLE_MS)
+
+
+def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
+                  rows_per_page: str = "100", max_pages: int = 40,
+                  adapter: str = "playwright") -> tuple[list[str], list[list[str]]]:
+    """Return (headers, all rows) across every page of one table.
+
+    Raises KeyError if `key_header` is not a column, and RuntimeError if
+    `max_pages` is exhausted while the pager still reports more pages --
+    returning a partial harvest silently would look exactly like a complete
+    one, which is the failure this module exists to prevent.
+    """
+    view = page if adapter == "fake" else _PlaywrightAdapter(page, pager)
+
+    view.select_rows_per_page(rows_per_page)
+    headers = view.table_headers()
+    index = header_index(headers)
+    if key_header not in index:
+        raise KeyError(
+            f"table has no {key_header!r} column; found {sorted(index)}")
+    key_at = index[key_header]
+
+    seen: set[str] = set()
+    collected: list[list[str]] = []
+    exhausted = False
+    for _ in range(max_pages):
+        _collect_page(view, key_at, seen, collected)
+
+        if not view.next_enabled():
+            exhausted = True
+            break
+        before = _first_key(view, key_at)
+        view.click_next()
+        if not _wait_for_change(view, key_at, before):
+            exhausted = True            # content never changed: stop, don't loop
+            break
+
+    if not exhausted:
+        # Never return a partial harvest that looks complete. If rows-per-page
+        # silently failed and the table fell back to 10 a page, the 819-record
+        # leaves table would need 82 pages — handing back 40 pages' worth with
+        # no signal is the silent truncation this module exists to prevent.
+        raise RuntimeError(
+            f"stopped at max_pages={max_pages} with {len(collected)} row(s) "
+            f"while the pager still offered more; the harvest is incomplete")
+    return headers, collected
+
+
+def _collect_page(view: Any, key_at: int, seen: set[str],
+                  collected: list[list[str]]) -> None:
+    """Append rows from the current page, skipping keys already collected."""
+    for row in view.table_rows():
+        if key_at >= len(row):
+            continue
+        key = str(row[key_at]).strip()
+        if key and key not in seen:
+            seen.add(key)
+            collected.append(list(row))
+
+
+def _first_key(view: Any, key_at: int) -> str | None:
+    rows = view.table_rows()
+    if not rows or key_at >= len(rows[0]):
+        return None
+    return str(rows[0][key_at]).strip()
+
+
+def _wait_for_change(view: Any, key_at: int, before: str | None) -> bool:
+    """Poll until the first row's key differs. True if it changed in time."""
+    waited = 0
+    while waited < MAX_WAIT_MS:
+        if _first_key(view, key_at) != before:
+            return True
+        view.wait_tick()
+        waited += SETTLE_MS
+    return False
