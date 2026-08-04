@@ -641,7 +641,7 @@ normal suite touches production."
   - `wtr.portal.paging.PagerSelectors(next_label: str, by: str)` — frozen dataclass; `by` is `"aria-label"` or `"title"`.
   - `wtr.portal.paging.LEAVES_PAGER`, `wtr.portal.paging.USERS_PAGER`, `wtr.portal.paging.HOLIDAYS_PAGER` — the observed per-page values.
 
-**Why per-page selectors.** The leaves table's pager buttons carry `aria-label="Next page"`; the users table's carry `title="Next"`. A single shared assumption breaks on one of them. Column reads go through `cell()` because ledger exports have appeared with 14, 16 and 18 columns.
+**Why per-page selectors.** Three pages, three separately observed pager labellings — the leaves table's buttons carry `aria-label="Next page"`, while both the holidays and users tables carry `title="Next"`. A single shared assumption breaks on the leaves page. **Every constant must be pinned to a recon line; none may be inferred from a sibling page.** Recon records the holidays pager explicitly as *"different from the leaves page"* — an earlier draft of this plan inferred it from leaves instead and got it wrong, and a hedged test assertion let that through. Column reads go through `cell()` because ledger exports have appeared with 14, 16 and 18 columns.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -687,11 +687,33 @@ def test_cell_strips_whitespace():
     assert cell(["  Half Day  "], idx, "Type") == "Half Day"
 
 
-def test_the_three_observed_pagers_differ_as_recon_recorded():
-    """Leaves pages by aria-label, users by title. Not interchangeable."""
+def test_each_pager_matches_exactly_what_recon_observed():
+    """All three are pinned to an observed value — none may be inferred.
+
+    A wrong pager is SILENT: the button is simply not found, pagination stops
+    after page one, and the harvest looks successful with a fraction of the rows.
+
+    Sources, docs/recon/2026-07-29-portal-recon.md:
+      line  98 — leaves   /timeledger/user-holidays : aria-label "Next page"
+      line 111 — holidays /timeledger/holidays      : title "Next"  (explicitly
+                 recorded as *different from the leaves page*)
+      line 136 — users    /admin/users              : title "Next"
+    """
     assert LEAVES_PAGER == PagerSelectors(next_label="Next page", by="aria-label")
+    assert HOLIDAYS_PAGER == PagerSelectors(next_label="Next", by="title")
     assert USERS_PAGER == PagerSelectors(next_label="Next", by="title")
-    assert HOLIDAYS_PAGER.by in {"aria-label", "title"}
+
+
+def test_leaves_pages_differently_from_the_other_two():
+    """The distinction that makes per-page adapters necessary at all.
+
+    Holidays and users happen to share a shape; leaves does not. Asserting the
+    inequality directly means a future edit that collapses them into one shared
+    constant fails here instead of silently truncating a harvest.
+    """
+    assert LEAVES_PAGER != HOLIDAYS_PAGER
+    assert LEAVES_PAGER.selector() != USERS_PAGER.selector()
+    assert HOLIDAYS_PAGER == USERS_PAGER
 
 
 def test_pager_selector_builds_a_playwright_selector():
@@ -753,7 +775,7 @@ class PagerSelectors:
 
 LEAVES_PAGER = PagerSelectors(next_label="Next page", by="aria-label")
 USERS_PAGER = PagerSelectors(next_label="Next", by="title")
-HOLIDAYS_PAGER = PagerSelectors(next_label="Next page", by="aria-label")
+HOLIDAYS_PAGER = PagerSelectors(next_label="Next", by="title")
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
