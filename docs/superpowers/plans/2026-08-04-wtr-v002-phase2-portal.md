@@ -1372,12 +1372,28 @@ def test_raises_when_the_key_header_is_absent():
                       pager=LEAVES_PAGER, adapter="fake")
 
 
-def test_stops_at_max_pages_rather_than_looping_forever():
+def test_raises_at_max_pages_rather_than_silently_truncating():
+    """Hitting the cap while the pager still offers more pages is data loss.
+
+    Concrete scenario: if select_rows_per_page silently fails and the table
+    falls back to 10 rows a page, the 819-record leaves table needs 82 pages.
+    Returning 40 pages' worth with no signal would look like a clean harvest
+    of less than half the data — the exact silent-truncation failure this
+    module exists to prevent. Raise instead.
+    """
     always_more = [[[str(i), "Leave", "x"]] for i in range(50)]
-    _, rows = read_all_rows(FakePage(always_more, next_enabled_for=99),
-                            key_header="ID", pager=LEAVES_PAGER,
-                            adapter="fake", max_pages=3)
-    assert len(rows) == 3
+    with pytest.raises(RuntimeError, match="max_pages"):
+        read_all_rows(FakePage(always_more, next_enabled_for=99),
+                      key_header="ID", pager=LEAVES_PAGER,
+                      adapter="fake", max_pages=3)
+
+
+def test_does_not_raise_when_the_last_page_lands_exactly_on_the_cap():
+    """Exhausting the table on the final allowed page is a complete harvest."""
+    pages = [[[str(i), "Leave", "x"]] for i in range(3)]
+    _, rows = read_all_rows(FakePage(pages), key_header="ID",
+                            pager=LEAVES_PAGER, adapter="fake", max_pages=3)
+    assert [r[0] for r in rows] == ["0", "1", "2"]
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1462,6 +1478,7 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
 
     seen: set[str] = set()
     collected: list[list[str]] = []
+    exhausted = False
     for _ in range(max_pages):
         for row in view.table_rows():
             if key_at >= len(row):
@@ -1472,11 +1489,22 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
                 collected.append(list(row))
 
         if not view.next_enabled():
+            exhausted = True
             break
         before = _first_key(view, key_at)
         view.click_next()
         if adapter != "fake" and not _wait_for_change(view, key_at, before):
-            break                       # content never changed: stop, don't loop
+            exhausted = True            # content never changed: stop, don't loop
+            break
+
+    if not exhausted:
+        # Never return a partial harvest that looks complete. If rows-per-page
+        # silently failed and the table fell back to 10 a page, the 819-record
+        # leaves table would need 82 pages — handing back 40 pages' worth with
+        # no signal is the silent truncation this module exists to prevent.
+        raise RuntimeError(
+            f"stopped at max_pages={max_pages} with {len(collected)} row(s) "
+            f"while the pager still offered more; the harvest is incomplete")
     return headers, collected
 
 
