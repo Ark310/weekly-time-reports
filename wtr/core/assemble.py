@@ -1,8 +1,15 @@
 """Assemble a WeeklyReport from the per-member math in metrics.py.
 
 Split out of metrics.py, which held both per-member arithmetic and report
-assembly. Phase 2 adds pull-coverage dates here and Phase 3 adds selection
-logic, so the two halves have different futures.
+assembly, because the two halves have different futures.
+
+NOT YET DELIVERED: threading the pull's real coverage dates through here, so
+a history window with no data can be told apart from one the pull never
+covered. Phase 2 did not do it. That gap is related to a real defect Phase 2
+shipped and fixed late -- needs_last_year compared the target week against
+its own year rather than the year the portal's YTD export covers -- so a
+window outside the pull produced an all-zero report with no deviation.
+Coverage dates would have made that visible from the data alone.
 """
 from __future__ import annotations
 
@@ -77,7 +84,7 @@ def _averages_for_window(
     someone who logged nothing for three straight prior weeks with no leave shows
     O=P=Q=N/A and R counts only the current week — hiding the exact pattern R
     exists to surface. This module cannot tell the two cases apart from the data
-    it has; doing so needs the pull's real coverage dates, which is Phase 2. Do
+    it has; doing so needs the pull's real coverage dates, still not delivered. Do
     not "fix" this by treating a no-evidence week as a numeric zero — that
     reintroduces the new-joiner false positive this design already removed.
     """
@@ -108,6 +115,37 @@ def _averages_for_window(
         out[user] = row.average
     sunday_devs = [sunday_dev] if sunday_dev is not None else []
     return out, list(grid_devs) + list(leave_devs) + calendar_devs + sunday_devs
+
+
+def _excluded_with_hours_deviations(
+    roster: Iterable[RosterEntry], grid: Mapping[str, Mapping[date, float]],
+) -> list[Deviation]:
+    """Flag roster members marked `included=False` who logged hours this window.
+
+    Their hours are deliberately absent from every department, the Grand Total
+    and the company-wide figure — but silence about it is the danger. A joiner
+    discovered by `merge_portal_users` is stored `included=False`, so the
+    `roster_department_unknown` deviation fires on the FIRST run only; from the
+    second run onward they match by username and nothing flags them again. Their
+    hours then vanish with no trace, and a new joiner is exactly the person this
+    report is most likely to be assessing.
+
+    `build_alias_map` covers the whole roster, so their rows resolve cleanly and
+    never raise `unknown_ledger_user` either. This is the only signal.
+    """
+    out: list[Deviation] = []
+    for entry in roster:
+        if entry.included:
+            continue
+        hours = sum((grid.get(entry.username) or {}).values())
+        if hours > 0:
+            out.append(Deviation(
+                "excluded_member_logged_hours", entry.username,
+                f"is on the roster with included=False but logged {hours:.2f} "
+                f"hour(s) in this window; excluded from every department, the "
+                f"Grand Total and the company-wide figure. Set a department and "
+                f"include them, or confirm the exclusion is intended."))
+    return out
 
 
 def build_report(
@@ -143,6 +181,7 @@ def build_report(
     active = [e for e in included if e.username in chosen]
 
     grid, grid_devs = hours_grid(ledger_rows, window, alias_map)
+    grid_devs.extend(_excluded_with_hours_deviations(roster, grid))
     holidays = holiday_dates(window, calendar_entries, settings)
     absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
     reg = regular_days(window, calendar_entries, settings)

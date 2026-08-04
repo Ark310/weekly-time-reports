@@ -24,7 +24,9 @@ from typing import Any
 from wtr.portal.paging import PagerSelectors, header_index
 
 SETTLE_MS = 250
-MAX_WAIT_MS = 12_000
+# 12s was far out of step with what this code knows about this portal
+# elsewhere: expect_download uses 180s and the report modal 300s.
+MAX_WAIT_MS = 90_000
 
 
 class _PlaywrightAdapter:
@@ -124,10 +126,24 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
         if not view.next_enabled():
             exhausted = True
             break
+        page_was_full = len(view.table_rows()) >= int(rows_per_page)
         before = _first_key(view, key_at)
         view.click_next()
         if not _wait_for_change(view, key_at, before):
-            exhausted = True            # content never changed: stop, don't loop
+            if page_was_full:
+                # The pager said another page existed, the page we just left was
+                # FULL, and the content never changed within MAX_WAIT_MS. That is
+                # a slow re-render, not the end of the table -- returning here
+                # would hand back a partial harvest reporting success, which is
+                # this module's own stated failure mode. A short page, by
+                # contrast, is a genuine last page on a portal that leaves Next
+                # enabled, so it exits cleanly below.
+                raise RuntimeError(
+                    f"pagination stalled after {len(collected)} row(s): the pager "
+                    f"offered another page and the last page was full, but the "
+                    f"content did not change within {MAX_WAIT_MS} ms. Refusing to "
+                    f"return a partial harvest that would look complete")
+            exhausted = True            # short page: genuinely the end
             break
 
     if not exhausted:

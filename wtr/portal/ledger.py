@@ -17,7 +17,7 @@ from pathlib import Path
 
 from playwright.sync_api import Page
 
-from wtr.core.calendar import monday_of, prior_windows
+from wtr.core.calendar import monday_of, prior_windows, week_window
 from wtr.core.model import Deviation, LedgerRow
 from wtr.core.normalize import rows_from_dicts
 from wtr.portal.browser import PortalBrowser
@@ -40,14 +40,30 @@ def parse_ledger_csv(path: Path) -> tuple[list[LedgerRow], list[Deviation]]:
     return rows_from_dicts(read_raw_records(path))
 
 
-def needs_last_year(monday: date) -> bool:
-    """True when any of the three prior windows falls in an earlier year.
+def needs_last_year(monday: date, today: date) -> bool:
+    """True when any window we need falls in a year before the one YTD covers.
 
-    A YTD report cannot reach December, so a January run needs the Last Year
-    report stitched in or the O/P/Q history columns are silently short.
+    The reference year is **`today.year`**, not `monday.year`: "YTD" means
+    year-to-date as the PORTAL sees it, so the YTD report holds only rows from
+    the calendar year the run happens in. Comparing the target week against its
+    own year can never be true for a past year, which silently produced an
+    all-zero report:
+
+      * `--week 2025-11-10` run in 2026 pulled only the 2026 YTD report, which
+        holds no 2025 rows at all. The export is non-empty, so the empty-export
+        guard never fires, and every member came out at H=0.00 with M=0.00, the
+        escalation column lit, and **zero deviations printed**.
+      * Worse on the DEFAULT path: a run on 2027-01-06 targets the week of
+        2026-12-28, whose three prior windows are also 2026. Nothing is
+        `< 2026`, so no Last Year report was fetched — and the 2027 YTD report
+        contains only Jan 1-2. Every December hour vanished.
+
+    The **current** window counts too, not just the priors — that was the other
+    half of the same bug.
     """
     monday = monday_of(monday)
-    return any(w[0].year < monday.year for w in prior_windows(monday, count=3))
+    windows = [week_window(monday), *prior_windows(monday, count=3)]
+    return any(w[0].year < today.year for w in windows)
 
 
 def _open_report(page: Page, base: str, report_name: str) -> None:
@@ -95,15 +111,17 @@ def export_report(browser: PortalBrowser, report_name: str,
         page.close()
 
 
-def fetch_ledger(browser: PortalBrowser, monday: date, download_dir: Path
+def fetch_ledger(browser: PortalBrowser, monday: date, download_dir: Path,
+                 today: date
                  ) -> tuple[list[LedgerRow], list[Deviation], list[dict[str, str]]]:
     """Pull the ledger for `monday`'s four-week span.
 
-    Adds the Last Year report only when the window crosses January, which is
-    what stops a January run from reporting short history.
+    Adds the Last Year report whenever any needed window predates `today.year`,
+    which is the year the portal's YTD report covers. `today` must be passed
+    explicitly rather than read here, so the decision is testable.
     """
     reports = [REPORT_YTD]
-    if needs_last_year(monday):
+    if needs_last_year(monday, today):
         reports.append(REPORT_LAST_YEAR)
 
     rows: list[LedgerRow] = []

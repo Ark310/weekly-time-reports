@@ -70,7 +70,7 @@ def test_run_writes_a_workbook_without_touching_a_browser(tmp_path):
 
     monday = date(2026, 1, 26)
 
-    def fake_fetcher(settings, mon):
+    def fake_fetcher(settings, mon, today):
         assert mon == monday
         rows = [LedgerRow("moretti", monday, 7.5),
                 LedgerRow("slena", monday, 7.0)]
@@ -112,7 +112,7 @@ def test_run_carries_both_fetch_and_roster_deviations_into_the_workbook(tmp_path
 
     monday = date(2026, 1, 26)
 
-    def fake_fetcher(settings, mon):
+    def fake_fetcher(settings, mon, today):
         rows = [LedgerRow("moretti", monday, 7.5)]
         return (
             rows, rows, [], [],
@@ -142,7 +142,7 @@ def test_run_disables_headless_when_show_browser_is_passed(tmp_path):
     monday = date(2026, 1, 26)
     captured = {}
 
-    def fake_fetcher(settings, mon):
+    def fake_fetcher(settings, mon, today):
         captured["headless"] = settings.get("headless")
         rows = [LedgerRow("moretti", monday, 7.5)]
         return (rows, rows, [], [],
@@ -155,7 +155,7 @@ def test_run_disables_headless_when_show_browser_is_passed(tmp_path):
 
 
 def test_run_reports_a_nonzero_code_when_the_fetch_fails(tmp_path):
-    def boom(settings, mon):
+    def boom(settings, mon, today):
         raise RuntimeError("portal unreachable")
 
     code = run(["--week", "2026-01-26", "--output", str(tmp_path)],

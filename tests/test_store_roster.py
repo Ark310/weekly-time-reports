@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from wtr.core.model import RosterEntry
 from wtr.portal.roster import CONTOSO, PortalUser
 from wtr.store.roster import (
@@ -140,3 +142,26 @@ def test_merge_treats_usernames_as_case_sensitively_distinct():
     assert {e.username for e in merged} == {"moretti", "Moretti"}
     assert any(d.kind == "roster_department_unknown" and d.subject == "Moretti"
                for d in devs)
+
+
+def test_an_unreadable_roster_file_raises_instead_of_reverting_to_the_seed(tmp_path):
+    """cli.run saves the roster every run, so returning the seed here destroyed
+    the file on the next save.
+
+    Months of curation -- departments assigned to joiners, leavers excluded,
+    aliases added for renames -- replaced by the 56-entry seed, unrecoverably,
+    from one stray comma. Excluded leavers reappeared at 0 hours and hand-set
+    departments reverted with no deviation at all.
+    """
+    from wtr.store.roster import RosterFileUnreadable
+
+    path = tmp_path / "wtr_roster.json"
+    path.write_text('{"members": [{"username": "moretti"},]}', encoding="utf-8")
+    with pytest.raises(RosterFileUnreadable, match="could not be read"):
+        load_roster(path)
+
+
+def test_an_absent_roster_file_still_falls_back_to_the_seed(tmp_path):
+    """Absent and corrupt must stay distinct: a first run has no file yet."""
+    entries = load_roster(tmp_path / "does-not-exist.json")
+    assert len(entries) == 56

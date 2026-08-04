@@ -234,3 +234,20 @@ def test_write_workbook_omits_the_export_sheet_when_no_raw_rows_are_supplied(tmp
     out = write_workbook(sample_report(), tmp_path / "wtr2.xlsx")
     wb = load_workbook(out)
     assert wb.sheetnames == ["General Report", "Validation"]
+
+
+def test_export_sheet_headers_union_every_record_not_just_the_first():
+    """fetch_ledger concatenates the YTD and Last Year exports in January, and
+    observed exports have had 14, 16 and 18 columns with differing extras.
+
+    Taking headers from records[0] alone silently dropped any column unique to a
+    later record: the computed numbers stayed right (parsed per file, by name)
+    but the audit sheet -- the whole point of which is traceability -- quietly
+    lost a column.
+    """
+    from wtr.report.excel_writer import _union_headers
+
+    records = [{"UserName": "a", "DURATION": "1"},
+               {"UserName": "b", "DURATION": "2", "Department": "SQA"}]
+    assert _union_headers(records) == ["UserName", "DURATION", "Department"]
+    assert _union_headers([]) == []

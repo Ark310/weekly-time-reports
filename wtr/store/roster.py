@@ -89,13 +89,32 @@ def seed_roster() -> list[RosterEntry]:
     ]
 
 
+class RosterFileUnreadable(Exception):
+    """The roster file exists but could not be parsed."""
+
+
 def load_roster(path: Path | None = None) -> list[RosterEntry]:
-    """Load the roster, falling back to the seed when absent or corrupt."""
+    """Load the roster. Falls back to the seed only when the file is ABSENT.
+
+    An existing-but-unparseable file **raises**, and that distinction is
+    load-bearing rather than pedantic. `cli.run` calls `save_roster` on every
+    run, so returning the seed for a corrupt file meant the next run silently
+    overwrote it: months of curation — departments assigned to joiners, people
+    excluded after leaving, aliases added for renames — replaced by the 56-entry
+    seed, unrecoverably, from a single stray comma. Manually excluded leavers
+    reappeared at 0 hours, and hand-set departments reverted with no deviation
+    at all.
+    """
     target = Path(path) if path else roster_path()
+    if not target.exists():
+        return seed_roster()
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return seed_roster()
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RosterFileUnreadable(
+            f"{target} exists but could not be read: {type(exc).__name__}: {exc}. "
+            f"Refusing to continue, because the next save would overwrite it and "
+            f"the edits in it cannot be recovered. Fix or move the file.") from exc
     return [
         RosterEntry(
             username=e["username"],

@@ -207,3 +207,41 @@ def test_raises_when_the_pager_button_is_absent_entirely():
     page = FakePage([[["1", "Leave", "a"]]], pager_exists=False)
     with pytest.raises(RuntimeError, match="no pager button matched"):
         read_all_rows(page, key_header="ID", pager=LEAVES_PAGER, adapter="fake")
+
+
+class StalledPage(FakePage):
+    """The pager keeps offering another page but the content never changes --
+    a re-render slower than MAX_WAIT_MS, e.g. the portal under load."""
+
+    def __init__(self, rows_per_page):
+        page = [[str(i), "Leave", "x"] for i in range(rows_per_page)]
+        super().__init__([page], next_enabled_for=99)
+
+    def click_next(self):
+        self.next_clicks += 1          # click registers, content never updates
+
+
+def test_raises_when_a_full_page_stalls_rather_than_returning_a_partial_harvest():
+    """The pager offered another page, the page we left was FULL, and the
+    content never changed. That is a slow re-render, not the end of the table.
+
+    Returning here handed back 100 of 819 leave records with no error: everyone
+    whose leave sat in the missing 719 got absent_days=0, so days_reported was
+    too high, their average too low, and they were flagged as under 7 hours for
+    days they were on approved leave.
+    """
+    with pytest.raises(RuntimeError, match="pagination stalled"):
+        read_all_rows(StalledPage(100), key_header="ID", pager=LEAVES_PAGER,
+                      adapter="fake", rows_per_page="100")
+
+
+def test_a_short_final_page_that_stalls_exits_cleanly_without_raising():
+    """The counterpart: a portal that leaves Next enabled on the last page.
+
+    A genuine last page is SHORT -- fewer rows than rows_per_page -- which is
+    what tells it apart from a stalled full page. This must NOT raise, or every
+    such table would fail.
+    """
+    _, rows = read_all_rows(StalledPage(3), key_header="ID", pager=LEAVES_PAGER,
+                            adapter="fake", rows_per_page="100")
+    assert len(rows) == 3

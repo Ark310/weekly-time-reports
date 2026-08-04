@@ -270,7 +270,12 @@ def test_averages_for_window_docstring_states_the_na_residual_honestly():
     from wtr.core.assemble import _averages_for_window
     doc = _averages_for_window.__doc__ or ""
     assert "cannot distinguish" in doc or "cannot tell" in doc
-    assert "Phase 2" in doc
+    # Assert the docstring names the REMEDY, not a phase label. It previously
+    # required the literal "Phase 2", which went stale the moment Phase 2 shipped
+    # without delivering coverage dates -- and a docstring that claims work is
+    # done when it is not is worse than one that admits the gap.
+    assert "coverage dates" in doc
+    assert "not delivered" in doc or "not yet delivered" in doc.lower()
 
 
 def test_uncovered_history_weeks_are_none_not_zero():
@@ -303,3 +308,53 @@ def test_a_leave_record_with_no_hours_in_a_prior_window_still_averages_numerical
     slena = next(m for m in rep.members if m.username == "slena")
     assert slena.history[0] is not None
     assert slena.history[0] == pytest.approx(0.0 / 3.86)
+
+
+def test_an_excluded_member_who_logged_hours_is_flagged_every_run():
+    """Their hours are correctly absent from the sheet -- the silence was the bug.
+
+    merge_portal_users stores a new joiner with included=False, so the
+    roster_department_unknown deviation fires on the FIRST run only; from run 2
+    they match by username and nothing flags them again. build_alias_map covers
+    the whole roster, so their rows resolve cleanly and never raise
+    unknown_ledger_user either. Their hours then vanish from their department,
+    the Grand Total and the company-wide figure with no trace -- and a new
+    joiner is exactly the person this report is most likely to be assessing.
+    """
+    from datetime import date
+
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LedgerRow, RosterEntry, Settings
+
+    monday = date(2026, 1, 26)
+    roster = [RosterEntry("moretti", "Moretti Zion", "Development"),
+              RosterEntry("newjoiner", "New Joiner", "", included=False)]
+    rows = [LedgerRow("moretti", monday, 7.5),
+            LedgerRow("newjoiner", monday, 24.0)]
+    report = build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                         roster=roster, monday=monday, settings=Settings())
+
+    flagged = [d for d in report.deviations
+               if d.kind == "excluded_member_logged_hours"]
+    assert len(flagged) == 1
+    assert flagged[0].subject == "newjoiner"
+    assert "24.00" in flagged[0].detail
+    # Still correctly excluded from the sheet itself.
+    assert [m.username for m in report.members] == ["moretti"]
+
+
+def test_an_excluded_member_with_no_hours_is_not_flagged():
+    """Management is excluded by design and logs nothing; no noise for them."""
+    from datetime import date
+
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LedgerRow, RosterEntry, Settings
+
+    monday = date(2026, 1, 26)
+    roster = [RosterEntry("moretti", "Moretti Zion", "Development"),
+              RosterEntry("wynn", "Wynn Riley", "Management", included=False)]
+    report = build_report(ledger_rows=[LedgerRow("moretti", monday, 7.5)],
+                         leaves=[], calendar_entries=[], roster=roster,
+                         monday=monday, settings=Settings())
+    assert not [d for d in report.deviations
+                if d.kind == "excluded_member_logged_hours"]

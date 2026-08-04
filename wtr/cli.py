@@ -63,7 +63,7 @@ def output_path(root: Path, window: Sequence[date]) -> Path:
     return Path(root) / month_dir / week_dir / name
 
 
-def _default_fetcher(settings: dict, monday: date):
+def _default_fetcher(settings: dict, monday: date, today: date):
     """Real portal fetch. Imported lazily so tests never need Playwright."""
     from wtr.portal.browser import PortalBrowser
     from wtr.portal.holidays import fetch_holidays
@@ -83,7 +83,8 @@ def _default_fetcher(settings: dict, monday: date):
         with PortalBrowser(settings["portal_url"],
                            headless=settings.get("headless", True)) as browser:
             login(browser, username, load_password(username))
-            rows, ledger_devs, records = fetch_ledger(browser, monday, Path(tmp))
+            rows, ledger_devs, records = fetch_ledger(
+                browser, monday, Path(tmp), today)
             leaves, leave_devs = fetch_leaves(browser)
             calendar_entries, cal_devs = fetch_holidays(browser)
             users, user_devs = fetch_users(browser)
@@ -106,7 +107,7 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
     fetch = fetcher or _default_fetcher
     try:
         (rows, prior_rows, leaves, calendar_entries, users,
-         fetch_devs, records) = fetch(cfg, monday)
+         fetch_devs, records) = fetch(cfg, monday, today)
     except SystemExit:
         raise
     except Exception as exc:                      # noqa: BLE001 - report and exit

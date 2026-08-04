@@ -76,15 +76,49 @@ def test_columns_are_read_by_name_so_a_reordered_export_still_parses(tmp_path):
     assert rows[0].duration == pytest.approx(4.5)
 
 
-def test_needs_last_year_only_when_the_four_week_window_crosses_january():
-    # Mon 26 Jan 2026: prior windows reach 5 Jan — all within the same year.
-    assert needs_last_year(date(2026, 1, 26)) is False
-    # Mon 12 Jan 2026: three prior windows reach 22 Dec 2025.
-    assert needs_last_year(date(2026, 1, 12)) is True
-    # Mon 5 Jan 2026: prior windows are entirely in 2025.
-    assert needs_last_year(date(2026, 1, 5)) is True
-    # Mid-year: never.
-    assert needs_last_year(date(2026, 7, 6)) is False
+def test_needs_last_year_compares_against_the_year_the_run_happens_in():
+    """The reference year is today's, not the target week's.
+
+    "YTD" is year-to-date as the PORTAL sees it, so the YTD export holds only
+    rows from the calendar year the run happens in. Comparing the target week
+    against its own year can never be true for a past year, which is how an
+    all-zero report with zero deviations was produced.
+    """
+    # Same-year runs: only January needs Last Year stitched in.
+    assert needs_last_year(date(2026, 1, 26), date(2026, 2, 4)) is False
+    assert needs_last_year(date(2026, 1, 12), date(2026, 2, 4)) is True
+    assert needs_last_year(date(2026, 1, 5), date(2026, 2, 4)) is True
+    assert needs_last_year(date(2026, 7, 6), date(2026, 8, 4)) is False
+
+
+def test_needs_last_year_is_true_for_any_target_week_in_a_previous_year():
+    """A past --week is the case the original check could never detect.
+
+    `--week 2025-11-10` run in 2026 pulled ONLY the 2026 YTD report, which holds
+    no 2025 rows. The export is non-empty so the empty-export guard never fired,
+    and every member came out at H=0.00 with the escalation column lit and no
+    deviation printed.
+    """
+    assert needs_last_year(date(2025, 11, 10), date(2026, 8, 4)) is True
+    assert needs_last_year(date(2025, 6, 2), date(2026, 8, 4)) is True
+
+
+def test_needs_last_year_is_true_for_a_december_week_run_in_january():
+    """The DEFAULT path every January, which makes this the likeliest failure.
+
+    A run on 2027-01-06 defaults to the last complete week, 2026-12-28. Both
+    that window and all three priors are 2026, so nothing is `< 2026` and the
+    original check returned False -- while the 2027 YTD report contains only
+    Jan 1-2. Every December hour vanished.
+    """
+    assert needs_last_year(date(2026, 12, 28), date(2027, 1, 6)) is True
+    assert needs_last_year(date(2026, 12, 28), date(2027, 1, 8)) is True
+
+
+def test_needs_last_year_counts_the_current_window_not_only_the_priors():
+    """A target week wholly in a previous year must be caught by the CURRENT
+    window even if it had no priors to consider."""
+    assert needs_last_year(date(2025, 12, 29), date(2026, 1, 5)) is True
 
 
 def test_the_two_report_names_are_the_ones_recon_recorded():
