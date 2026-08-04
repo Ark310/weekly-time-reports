@@ -431,27 +431,23 @@ def replay(sample: SampleWeek) -> list[str]:
         for m in report.members
     }
     expected = read_general_report(sample.workbook, sample.sheet)
-    model_entries = _diff_entries(expected, produced)
-    lines = [line for _, _, line in model_entries]
+    lines = compare(expected, produced)
 
-    # Also compare what the WORKBOOK ITSELF renders, not just the model. A model
-    # comparison alone cannot see a renderer defect — that is exactly how the
-    # unfloored =I-J shipped: the model floored Days Reported at zero while Excel
-    # recomputed -0.14 from the emitted formula, and nothing was reading the cell.
+    # Also compare what the WORKBOOK ITSELF renders against the model directly:
+    # "does the sheet the user opens agree with the model?" A model comparison
+    # against the sample sheet alone cannot see a renderer defect — that is
+    # exactly how the unfloored =I-J shipped: the model floored Days Reported at
+    # zero while Excel recomputed -0.14 from the emitted formula, and nothing was
+    # reading the cell. Comparing produced against expected instead of against
+    # rendered would also suppress a renderer bug on any (name, key) where the
+    # model already disagrees with the legacy sheet — every documented legacy
+    # defect (stale divisors, HALF DAYS overrides, the floor itself) — so the
+    # two must be compared to each other, not each separately to the sheet.
     with tempfile.TemporaryDirectory() as tmp_dir:
         rendered_path = write_workbook(report, Path(tmp_dir) / "rendered.xlsx")
         rendered = rendered_member_values(rendered_path)
-    rendered_entries = _diff_entries(expected, rendered)
-
-    # Compare by (name, key), not by the line's formatted TEXT: produced[...]["M"]
-    # is rounded but rendered_member_values(...) returns the formula's raw float,
-    # so the same underlying mismatch (both sides vs. the sheet) would otherwise
-    # print as two different strings and look like a renderer-only defect when
-    # it is not. Only a key the rendered run flags but the model run does not is
-    # the actual signal this task exists to surface.
-    model_keys = {(name, key) for name, key, _ in model_entries}
-    lines.extend(f"[renderer] {line}" for name, key, line in rendered_entries
-                 if (name, key) not in model_keys)
+    lines.extend(f"[renderer] {line}"
+                 for _, _, line in _diff_entries(produced, rendered))
 
     if devs:
         lines.extend(f"note: {d.kind} {d.subject} — {d.detail}" for d in devs)
