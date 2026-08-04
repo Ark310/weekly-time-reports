@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+from openpyxl import load_workbook
+
+from wtr.cli import output_path, parse_args, resolve_monday, run
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    """`run()` calls config_store.load() and roster_store.load_roster() /
+    save_roster() with no path argument, so they resolve through Path.home().
+    Patching Path.home() to tmp_path means every test in this module -- not
+    just the ones that remember to ask for it -- is physically unable to
+    read or write the real ~/.contoso/, regardless of what a future test
+    here does."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+
+def test_resolve_monday_defaults_to_the_last_complete_week():
+    """Run on Wed 4 Feb 2026 -> the last complete Mon-Sat week began Mon 26 Jan."""
+    assert resolve_monday(None, date(2026, 2, 4)) == date(2026, 1, 26)
+
+
+def test_resolve_monday_snaps_an_explicit_date_back_to_its_monday():
+    assert resolve_monday("2026-01-29", date(2026, 2, 4)) == date(2026, 1, 26)
+
+
+def test_resolve_monday_rejects_junk():
+    with pytest.raises(SystemExit):
+        resolve_monday("last-tuesday", date(2026, 2, 4))
+
+
+def test_output_path_mirrors_the_existing_folder_tree(tmp_path):
+    window = [date(2026, 1, d) for d in range(26, 32)]
+    got = output_path(tmp_path, window)
+    assert got.parent.parent.name == "January 2026"
+    assert got.parent.name == "January 26 - 31"
+    assert got.name == "Contoso Time Ledger 01-26 to 01-31.xlsx"
+
+
+def test_parse_args_accepts_a_week_and_an_output_root():
+    args = parse_args(["--week", "2026-01-26", "--output", "C:/out"])
+    assert args.week == "2026-01-26"
+    assert args.output == "C:/out"
+
+
+def test_parse_args_show_browser_defaults_to_false_and_flips_with_the_flag():
+    """--show-browser had zero coverage: nothing asserted its default, and
+    nothing proved the flag actually flips it."""
+    assert parse_args(["--week", "2026-01-26"]).show_browser is False
+    assert parse_args(["--show-browser"]).show_browser is True
+
+
+def test_run_writes_a_workbook_without_touching_a_browser(tmp_path):
+    """The fetcher seam means the whole pipeline is testable offline.
+
+    Strengthened beyond the file count and filename: this proves the
+    fetched hours and the raw export records actually travelled through
+    build_report/write_workbook into the sheets, not just that *some*
+    workbook landed with the right name. A version of run() that dropped
+    the roster or never passed rows to build_report would still have
+    satisfied the original, weaker assertions.
+    """
+    from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    monday = date(2026, 1, 26)
+
+    def fake_fetcher(settings, mon):
+        assert mon == monday
+        rows = [LedgerRow("moretti", monday, 7.5),
+                LedgerRow("slena", monday, 7.0)]
+        return (
+            rows, rows,
+            [LeaveRecord("slena", "Half Day", monday, monday)],
+            [CalendarEntry("Kashmir Day", "Holiday", date(2026, 2, 5), "Offshore")],
+            [PortalUser("moretti", "Moretti Zion", CONTOSO, True),
+             PortalUser("slena", "Tessa Lena", CONTOSO, True)],
+            [], [{"UserName": "moretti", "DURATION": "7.5"}],
+        )
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path)],
+               fetcher=fake_fetcher, today=date(2026, 2, 4))
+    assert code == 0
+    written = list(tmp_path.rglob("*.xlsx"))
+    assert len(written) == 1
+    assert written[0].name == "Contoso Time Ledger 01-26 to 01-31.xlsx"
+
+    workbook = load_workbook(written[0])
+    assert workbook.sheetnames == ["General Report", "export", "Validation"]
+
+    ws = workbook["General Report"]
+    by_username = {row[0].value: row for row in ws.iter_rows(min_row=3) if row[0].value}
+    assert by_username["moretti"][1].value == 7.5     # column B = Monday, the fetched hours
+    assert by_username["slena"][1].value == 7.0
+
+    export = workbook["export"]
+    assert [c.value for c in export[1]] == ["UserName", "DURATION"]
+    assert export.cell(row=2, column=1).value == "moretti"
+
+
+def test_run_carries_both_fetch_and_roster_deviations_into_the_workbook(tmp_path):
+    """Nothing previously proved fetch deviations AND roster deviations both
+    reach the report -- run() could forward only one of the two lists and
+    every other assertion here would still pass."""
+    from wtr.core.model import Deviation, LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    monday = date(2026, 1, 26)
+
+    def fake_fetcher(settings, mon):
+        rows = [LedgerRow("moretti", monday, 7.5)]
+        return (
+            rows, rows, [], [],
+            [PortalUser("moretti", "Moretti Zion", CONTOSO, True),
+             PortalUser("brand.new", "Brand New Hire", CONTOSO, True)],
+            [Deviation("bad_duration", "moretti", "9999 hours looked wrong")],
+            [],
+        )
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path)],
+               fetcher=fake_fetcher, today=date(2026, 2, 4))
+    assert code == 0
+
+    written = next(tmp_path.rglob("*.xlsx"))
+    ws = load_workbook(written)["Validation"]
+    seen = {(row[0].value, row[1].value) for row in ws.iter_rows(min_row=1)}
+    assert ("bad_duration", "moretti") in seen                    # from the fetcher
+    assert ("roster_department_unknown", "brand.new") in seen     # from merge_portal_users
+
+
+def test_run_disables_headless_when_show_browser_is_passed(tmp_path):
+    """--show-browser must reach the fetcher's settings as headless=False --
+    otherwise the flag parses but does nothing."""
+    from wtr.core.model import LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    monday = date(2026, 1, 26)
+    captured = {}
+
+    def fake_fetcher(settings, mon):
+        captured["headless"] = settings.get("headless")
+        rows = [LedgerRow("moretti", monday, 7.5)]
+        return (rows, rows, [], [],
+                [PortalUser("moretti", "Moretti Zion", CONTOSO, True)], [], [])
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path), "--show-browser"],
+               fetcher=fake_fetcher, today=date(2026, 2, 4))
+    assert code == 0
+    assert captured["headless"] is False
+
+
+def test_run_reports_a_nonzero_code_when_the_fetch_fails(tmp_path):
+    def boom(settings, mon):
+        raise RuntimeError("portal unreachable")
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path)],
+               fetcher=boom, today=date(2026, 2, 4))
+    assert code == 1
+    assert list(tmp_path.rglob("*.xlsx")) == []

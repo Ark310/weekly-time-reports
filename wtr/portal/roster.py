@@ -20,11 +20,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from wtr.core.model import Deviation
-from wtr.portal.browser import PortalBrowser
 from wtr.portal.paging import USERS_PAGER, cell, header_index
 from wtr.portal.table import read_all_rows
+
+if TYPE_CHECKING:
+    # Type-only: fetch_users() below never constructs a PortalBrowser, only
+    # calls methods on one it's handed. A real import here would drag
+    # playwright into every caller of this module -- including wtr.cli,
+    # which must stay importable (e.g. for --help) without Playwright
+    # installed. See wtr/portal/browser.py for the module that actually
+    # needs it.
+    from wtr.portal.browser import PortalBrowser
 
 USERS_PATH = "/admin/users"
 CONTOSO = "Contoso"

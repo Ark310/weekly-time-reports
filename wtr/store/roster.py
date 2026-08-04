@@ -10,9 +10,16 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from wtr.core.model import Deviation, RosterEntry
-from wtr.portal.roster import PortalUser
+
+if TYPE_CHECKING:
+    # Type-only: merge_portal_users() below only reads .username/.display_name
+    # off each PortalUser, never constructs one. A real import here would
+    # pull in wtr.portal.roster -> wtr.portal.browser -> playwright just to
+    # load this store module, which wtr.cli imports unconditionally.
+    from wtr.portal.roster import PortalUser
 
 SEED_DEPARTMENTS: dict[str, str] = {
     # Business Services
