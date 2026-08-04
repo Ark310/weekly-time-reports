@@ -209,21 +209,29 @@ Add to `scripts/replay_samples.py`:
 
 ```python
 def _eval_simple_formula(text: str, row_values: Mapping[str, float]) -> float | None:
-    """Evaluate the two formula shapes this writer emits for K and L.
+    """Evaluate the three formula shapes this writer emits for K and M.
 
     openpyxl does not compute formulas, so a workbook we just wrote has formula
     strings where Excel would show numbers. Rather than shell out to Excel, we
-    evaluate the exact two shapes the writer produces — anything else returns
-    None so an unexpected formula is visible rather than silently mis-evaluated.
+    evaluate the exact shapes the writer produces — anything else returns None
+    so an unexpected formula is visible rather than silently mis-evaluated.
+
+    Evaluating M matters less for its arithmetic than for its CELL REFERENCES:
+    M is H/K and we already compare H and K, so the number is near-redundant,
+    but a writer that emitted `=H29/I29` would diverge here and be caught. A
+    raw unevaluated formula string catches nothing and, worse, reports a
+    mismatch for every member with a numeric average — 115 spurious diffs on
+    the Jan 25-31 sample, burying the one signal this function exists for.
     """
     import re
     t = (text or "").replace(" ", "")
-    m = re.fullmatch(r"=MAX\(I(\d+)-J(\d+),0\)", t)
-    if m:
+    if re.fullmatch(r"=MAX\(I(\d+)-J(\d+),0\)", t):
         return max(row_values["I"] - row_values["J"], 0.0)
-    m = re.fullmatch(r"=I(\d+)-J(\d+)", t)
-    if m:
+    if re.fullmatch(r"=I(\d+)-J(\d+)", t):
         return row_values["I"] - row_values["J"]
+    if re.fullmatch(r"=H(\d+)/K(\d+)", t):
+        k = row_values.get("K", 0.0)
+        return row_values["H"] / k if k else None      # K==0 renders as NA, not 0/0
     return None
 
 
@@ -249,21 +257,58 @@ def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None
             continue
         if r in skip_rows or ws.cell(row=r, column=9).value is None:
             continue          # department or Grand Total row: no Regular Days cell
-        row_values = {"I": float(ws.cell(row=r, column=9).value or 0.0),
+        h = ws.cell(row=r, column=8).value
+        row_values = {"H": float(h or 0.0),
+                      "I": float(ws.cell(row=r, column=9).value or 0.0),
                       "J": float(ws.cell(row=r, column=10).value or 0.0)}
         k_cell = ws.cell(row=r, column=11).value
         k = _eval_simple_formula(str(k_cell), row_values) if isinstance(k_cell, str) \
             else k_cell
+        # M's formula references K, so K must be evaluated before M.
+        row_values["K"] = float(k) if isinstance(k, (int, float)) else 0.0
         m_cell = ws.cell(row=r, column=13).value
+        if m_cell == NA:
+            m = NA
+        elif isinstance(m_cell, str):
+            m = _eval_simple_formula(m_cell, row_values)
+        else:
+            m = m_cell
         out[name.strip()] = {
-            "H": ws.cell(row=r, column=8).value,
+            "H": h,
             "I": row_values["I"],
             "J": row_values["J"],
             "K": k,
-            "M": "N/A" if m_cell == "N/A" else m_cell,
+            "M": m,
         }
     wb.close()
     return out
+```
+
+Two more tests, protecting the third formula shape:
+
+```python
+def test_m_is_evaluated_so_a_wrong_cell_reference_is_caught():
+    """M is H/K. The number is near-redundant with H and K, which are compared
+    directly — the point is that a writer emitting =H29/I29 instead of =H29/K29
+    diverges here. An unevaluated formula string catches neither."""
+    from scripts.replay_samples import _eval_simple_formula
+    row = {"H": 35.0, "I": 4.86, "J": 0.0, "K": 5.0}
+    assert _eval_simple_formula("=H4/K4", row) == pytest.approx(7.0)
+    # The wrong reference evaluates to something else, so the diff surfaces it.
+    assert _eval_simple_formula("=H4/I4", row) is None
+
+
+def test_an_unrecognised_formula_returns_none_rather_than_a_wrong_number():
+    """Silent mis-evaluation is worse than a visible gap."""
+    from scripts.replay_samples import _eval_simple_formula
+    row = {"H": 35.0, "I": 4.86, "J": 0.0, "K": 5.0}
+    assert _eval_simple_formula("=SUM(M4:M9)", row) is None
+    assert _eval_simple_formula("", row) is None
+
+
+def test_m_evaluation_does_not_divide_by_zero_when_k_is_zero():
+    from scripts.replay_samples import _eval_simple_formula
+    assert _eval_simple_formula("=H4/K4", {"H": 0.0, "I": 0.0, "J": 4.86, "K": 0.0}) is None
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
