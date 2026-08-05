@@ -58,12 +58,42 @@ def needs_last_year(monday: date, today: date) -> bool:
         `< 2026`, so no Last Year report was fetched — and the 2027 YTD report
         contains only Jan 1-2. Every December hour vanished.
 
-    The **current** window counts too, not just the priors — that was the other
-    half of the same bug.
+    The current window is included for defensiveness, not because it is needed:
+    `prior_windows` returns windows strictly BEFORE `monday`, so their start
+    years are always <= the current window's, making the current term provably
+    redundant at `count=3`. It is kept so a future change to `count` cannot
+    reintroduce the gap. An earlier version of this docstring claimed the
+    omission was "the other half of the same bug" — that was wrong.
     """
     monday = monday_of(monday)
     windows = [week_window(monday), *prior_windows(monday, count=3)]
     return any(w[0].year < today.year for w in windows)
+
+
+def coverage_years(today: date) -> set[int]:
+    """The only calendar years the two available reports can supply.
+
+    There are exactly two: `Time Ledger Review (YTD)` covers `today.year`, and
+    `Time Ledger Review (Last Year)` covers the year before. No report reaches
+    further back, and none reaches forward.
+    """
+    return {today.year, today.year - 1}
+
+
+def windows_outside_coverage(monday: date, today: date) -> list[list[date]]:
+    """Needed windows the portal's two reports cannot supply at all.
+
+    Without this check, a window outside coverage produced the single worst
+    output this tool can emit: a NON-EMPTY export with no rows in the window, so
+    the empty-export guard stayed silent and no name went unresolved, giving
+    every member H=0.00 / M=0.00 with the escalation column lit and **zero
+    deviations printed**. `--week 2024-11-04` and any future `--week` both did
+    it. Fixing the reference year alone only moved the boundary one year.
+    """
+    monday = monday_of(monday)
+    years = coverage_years(today)
+    windows = [week_window(monday), *prior_windows(monday, count=3)]
+    return [w for w in windows if w[0].year not in years and w[-1].year not in years]
 
 
 def _open_report(page: Page, base: str, report_name: str) -> None:
@@ -120,6 +150,16 @@ def fetch_ledger(browser: PortalBrowser, monday: date, download_dir: Path,
     which is the year the portal's YTD report covers. `today` must be passed
     explicitly rather than read here, so the decision is testable.
     """
+    outside = windows_outside_coverage(monday, today)
+    if outside:
+        spans = ", ".join(f"{w[0]}..{w[-1]}" for w in outside)
+        raise RuntimeError(
+            f"the portal cannot supply {len(outside)} of the 4 windows this "
+            f"report needs: {spans}. Only {sorted(coverage_years(today))} are "
+            f"available ('YTD' plus 'Last Year' as of {today}). Refusing to run: "
+            f"the export would come back non-empty with no rows in the window, "
+            f"producing 0.00 hours for every member with no deviation at all.")
+
     reports = [REPORT_YTD]
     if needs_last_year(monday, today):
         reports.append(REPORT_LAST_YEAR)

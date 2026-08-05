@@ -46,7 +46,7 @@ def test_alias_map_resolves_renames_case_insensitively():
 def test_rows_from_dicts_reads_by_header_name_and_flags_bad_durations():
     records = [
         {"UserName": "moretti", "DURATION": "7.07", "TASK_DATE": "2026-01-26T00:00:00",
-         "Client": "Tailspin Toys", "BILLABLE": "YES"},
+         "Client": "ClientA", "BILLABLE": "YES"},
         {"UserName": "yardley", "DURATION": "oops", "TASK_DATE": "2026-01-26T00:00:00"},
         {"UserName": "", "DURATION": "5", "TASK_DATE": "2026-01-26T00:00:00"},
         {"UserName": "yardley", "DURATION": "2", "TASK_DATE": ""},
@@ -62,7 +62,7 @@ def test_rows_from_dicts_reads_by_header_name_and_flags_bad_durations():
 def test_rows_from_dicts_tolerates_the_stray_quote_header_variant():
     """Historical exports carried `Client"`; the portal emits clean `Client`. Neither
     is required, and an extra column must not break the read."""
-    records = [{'Client"': "Tailspin Toys", "UserName": "xavier", "DURATION": "8",
+    records = [{'Client"': "ClientA", "UserName": "xavier", "DURATION": "8",
                 "TASK_DATE": "2026-01-27T00:00:00", "Team_Lead": "wynn"}]
     rows, devs = rows_from_dicts(records)
     assert devs == []

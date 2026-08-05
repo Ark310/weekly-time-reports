@@ -68,12 +68,27 @@ class _PlaywrightAdapter:
             ".map(td => td.textContent.trim()))")
 
     def select_rows_per_page(self, value: str) -> None:
-        # select_option dispatches trusted events; a synthetic change does
-        # not -- the latter made the pager vanish from the DOM during recon.
+        """Set rows-per-page, raising if it cannot actually be applied.
+
+        select_option dispatches trusted events; a synthetic change does not --
+        the latter made the pager vanish from the DOM during recon.
+
+        This used to no-op silently when no <select> matched. That was the real
+        hole behind a partial-harvest path: the table stayed at its 10-row
+        default while the caller believed it held 100, so every page read as
+        "short" against the requested size and a genuine pagination stall
+        returned partial data with no error. A table whose page size we cannot
+        set is a table we cannot reliably harvest, so say so here rather than
+        guess downstream.
+        """
         select = self.page.locator("select").first
-        if select.count():
-            select.select_option(value)
-            self.page.wait_for_timeout(1_500)
+        if not select.count():
+            raise RuntimeError(
+                "no rows-per-page <select> found on this page, so the table is "
+                "stuck at its default page size. Refusing to continue: the "
+                "harvest could silently return one default-sized page")
+        select.select_option(value)
+        self.page.wait_for_timeout(1_500)
 
     def next_enabled(self) -> bool:
         btn = self.page.locator(self.pager.selector()).first
@@ -99,11 +114,11 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
 
     Residual, stated rather than hidden: the stalled-page check distinguishes a
     slow re-render from a genuine last page by whether the page just left was
-    full. A portal that left Next *enabled* on a final page whose row count
-    happened to be an exact multiple of `rows_per_page` would therefore raise
-    when it should not. That is a FALSE ALARM, not silent data loss, which is
-    the direction this module errs in deliberately -- and the observed portal
-    disables First/Previous/Next correctly, so it does manage that state.
+    full, measured against the OBSERVED size of page one. A portal that left
+    Next *enabled* on a full final page would therefore raise when it should
+    not. That is a FALSE ALARM, not silent data loss, which is the direction
+    this module errs in deliberately -- the message says so -- and the observed
+    portal disables First/Previous/Next correctly, so it does manage that state.
     """
     view = page if adapter == "fake" else _PlaywrightAdapter(page, pager)
 
@@ -149,9 +164,12 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
                 # enabled, so it exits cleanly below.
                 raise RuntimeError(
                     f"pagination stalled after {len(collected)} row(s): the pager "
-                    f"offered another page and the last page was full, but the "
-                    f"content did not change within {MAX_WAIT_MS} ms. Refusing to "
-                    f"return a partial harvest that would look complete")
+                    f"offered another page and the last page was full "
+                    f"({rows_per_page} rows), but the content did not change "
+                    f"within {MAX_WAIT_MS} ms. Refusing to return a partial "
+                    f"harvest that would look complete. If this portal instead "
+                    f"leaves Next enabled on a full final page, this is a false "
+                    f"alarm rather than a slow re-render")
             exhausted = True            # short page: genuinely the end
             break
 
