@@ -17,9 +17,21 @@ run" never silently rewrites the roster on disk.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from wtr.core.model import RosterEntry, Settings
+from wtr.core.model import Deviation, RosterEntry, Settings
+from wtr.store.roster import load_roster as _load_roster
+from wtr.store.roster import merge_portal_users as _merge_portal_users
+from wtr.store.roster import save_roster as _save_roster
+
+if TYPE_CHECKING:
+    # Type-only, same reasoning as wtr/store/roster.py: a real import here
+    # would drag wtr.portal.roster -> wtr.portal.browser -> playwright into
+    # every caller of this module.
+    from wtr.portal.roster import PortalUser
 
 
 def _department_sort_key(name: str) -> tuple[int, str]:
@@ -39,6 +51,46 @@ class AppState:
     roster: list[RosterEntry]
     selected: set[str]
     settings: Settings
+
+    # -------------------------------------------------------------- persistence
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "AppState":
+        """Load the roster from disk (or the seed, when no file exists yet)
+        and seed `selected` from each entry's persisted `included` flag --
+        "everyone currently in the report" is the right starting selection.
+
+        A RosterFileUnreadable from a corrupt file is NOT caught here.
+        wtr.store.roster raises it on purpose: `save()` below runs on every
+        session, so treating a corrupt file as "start from the seed" would
+        make the very next save overwrite months of curated departments,
+        exclusions and aliases with a 56-entry seed, from one stray comma.
+        Presentation is the caller's job -- catch it where a dialog or a
+        printed message can show it.
+        """
+        roster = _load_roster(path)
+        selected = {entry.username for entry in roster if entry.included}
+        return cls(roster=roster, selected=selected, settings=Settings())
+
+    def save(self, path: Path | None = None) -> Path:
+        """Persist the roster exactly as it stands. Thin delegation -- the
+        write itself (atomic replace, on-disk schema) lives in
+        wtr.store.roster, which already owns that."""
+        return _save_roster(self.roster, path)
+
+    def merge_portal_users(self, users: Sequence["PortalUser"]) -> list[Deviation]:
+        """Reconcile the roster against the portal's Contoso user list and
+        return the deviations for the caller to display.
+
+        A brand-new username is added with included=False (store.roster's
+        own rule, so nobody enters a published report un-decided) and,
+        because `selected` is never recomputed here, a new joiner lands
+        unselected -- the merge only grows `self.roster`, it does not touch
+        `self.selected`.
+        """
+        merged, deviations = _merge_portal_users(self.roster, users)
+        self.roster = merged
+        return deviations
 
     # ------------------------------------------------------------- grouping
 

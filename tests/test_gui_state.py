@@ -9,10 +9,13 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import sys
+from pathlib import Path
 
 import pytest
 
 from wtr.core.model import RosterEntry, Settings
+from wtr.portal.roster import PortalUser
+from wtr.store.roster import RosterFileUnreadable, save_roster
 
 
 def _state(members, display=None):
@@ -269,3 +272,87 @@ def test_set_rule_uses_replace_not_assignment():
     state.set_rule("standard_hours", 8.0)
     assert state.settings is not original
     assert original.standard_hours != 8.0  # the old instance is untouched
+
+
+# ------------------------------------------------------------- load / save
+
+def test_load_round_trips_and_seeds_selected_from_included(tmp_path):
+    from wtr.gui.state import AppState
+    path = tmp_path / "roster.json"
+    save_roster([
+        RosterEntry(username="a", display_name="a", department="SQA", included=True),
+        RosterEntry(username="b", display_name="b", department="SQA", included=False),
+    ], path)
+
+    state = AppState.load(path)
+
+    assert {e.username for e in state.roster} == {"a", "b"}
+    assert state.selected == {"a"}  # only the included one
+
+
+def test_load_propagates_rosterfileunreadable_on_a_corrupt_file(tmp_path):
+    """A corrupt file must NOT fall back to the seed here -- that fallback is
+    only for an ABSENT file (wtr.store.roster's own distinction). Swallowing
+    it in AppState.load would mean the very next save() overwrites whatever
+    curation the file held with a much smaller seed nobody asked for."""
+    from wtr.gui.state import AppState
+    path = tmp_path / "roster.json"
+    path.write_text("{not valid json", encoding="utf-8")
+
+    with pytest.raises(RosterFileUnreadable):
+        AppState.load(path)
+
+
+def test_load_falls_back_to_the_seed_when_the_file_is_absent(tmp_path):
+    from wtr.gui.state import AppState
+    state = AppState.load(tmp_path / "does_not_exist.json")
+    assert len(state.roster) > 0  # the 56-entry seed, not an empty roster
+
+
+def test_save_writes_to_the_given_path(tmp_path, monkeypatch):
+    """Belt-and-braces per the brief: even if a bug made save() ignore its
+    `path` argument, monkeypatching Path.home() keeps any fallback write
+    inside tmp_path rather than the user's real ~/.contoso/wtr_roster.json,
+    which holds 78 curated real members this test must never touch."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    state = _state([("a", "SQA", True)])
+    target = tmp_path / "roster.json"
+
+    result = state.save(target)
+
+    assert result == target
+    assert target.exists()
+    assert "\"a\"" in target.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------- portal merge
+
+def test_merge_portal_users_does_not_select_new_joiners():
+    """merge_portal_users adds an unknown portal user with included=False
+    precisely so nobody silently enters a published report. `selected` is
+    never recomputed on merge, so a new joiner must land unselected."""
+    state = _state([("moretti", "Development", True)])
+    portal_users = [
+        PortalUser(username="moretti", display_name="Moretti", organization="Contoso", active=True),
+        PortalUser(username="new.hire", display_name="New Hire", organization="Contoso", active=True),
+    ]
+
+    deviations = state.merge_portal_users(portal_users)
+
+    assert "new.hire" not in state.selected
+    new_entry = next(e for e in state.roster if e.username == "new.hire")
+    assert new_entry.included is False
+    assert any(d.kind == "roster_department_unknown" for d in deviations)
+
+
+def test_merge_portal_users_with_an_empty_list_yields_one_deviation_and_drops_nobody():
+    """An empty portal list is a fetch failure, not everyone leaving --
+    exactly one roster_portal_list_empty deviation, and every existing
+    member stays exactly as they were."""
+    state = _state([("moretti", "Development", True), ("wynn", "Management", False)])
+    before = list(state.roster)
+
+    deviations = state.merge_portal_users([])
+
+    assert [d.kind for d in deviations] == ["roster_portal_list_empty"]
+    assert state.roster == before
