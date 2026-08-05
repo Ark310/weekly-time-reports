@@ -14,7 +14,7 @@ Coverage dates would have made that visible from the data alone.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, timedelta
 
 from wtr.core.absence import absence_by_user
@@ -158,12 +158,22 @@ def build_report(
     settings: Settings = Settings(),
     selected: Iterable[str] | None = None,
     prior_ledger_rows: Iterable[LedgerRow] | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> WeeklyReport:
     """Assemble the whole WeeklyReport for one Mon-Sat window.
 
     `selected` limits which roster members appear; rollups then recompute over the
     selection so the sheet always reconciles with itself, while the unfiltered
     company figures are kept in `company_wide`.
+
+    `progress`, if given, is called as `progress(step_label, done, total)` once
+    before each of the four window computations (the current week, then the
+    three history windows) and once more at completion -- five calls in total,
+    `done` counting 0..`total` so a GUI on a worker thread has something better
+    to show than a frozen window across a ~36,000-row run. A callback that
+    raises is left to propagate: this function has nothing mutable to leave
+    half-built, and swallowing the exception would hide a real bug in the
+    caller's own callback.
     """
     ledger_rows = list(ledger_rows)
     leaves = list(leaves)
@@ -180,6 +190,13 @@ def build_report(
     chosen = set(selected) if selected is not None else set(all_names)
     active = [e for e in included if e.username in chosen]
 
+    total_windows = 4  # current week + three history windows
+
+    def notify(label: str, done: int) -> None:
+        if progress is not None:
+            progress(label, done, total_windows)
+
+    notify("current week", 0)
     grid, grid_devs = hours_grid(ledger_rows, window, alias_map)
     grid_devs.extend(_excluded_with_hours_deviations(roster, grid))
     holidays = holiday_dates(window, calendar_entries, settings)
@@ -201,7 +218,8 @@ def build_report(
     chosen_names = [e.username for e in active]
     per_window: list[dict[str, float | None]] = []
     history_deviations: list[Deviation] = []
-    for w, label in zip(windows_before, labels):
+    for idx, (w, label) in enumerate(zip(windows_before, labels), start=1):
+        notify(f"history window {idx} of 3", idx)
         averages, devs = _averages_for_window(history_rows, leaves, calendar_entries, w,
                                               alias_map, chosen_names, settings)
         per_window.append(averages)
@@ -244,6 +262,7 @@ def build_report(
     ))
     company = {"grand_total": company_total, "member_count": float(len(all_names))}
 
+    notify("report complete", total_windows)
     return WeeklyReport(
         window=window,
         departments=departments,

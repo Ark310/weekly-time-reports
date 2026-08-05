@@ -343,6 +343,69 @@ def test_an_excluded_member_who_logged_hours_is_flagged_every_run():
     assert [m.username for m in report.members] == ["moretti"]
 
 
+# ----------------------------------------------------------------- progress hook
+
+def _report_with(progress):
+    """A run with real history data behind it, so all four windows -- current
+    week plus three prior -- actually get computed rather than short-circuited."""
+    rows = [hrs("oakes", 0, 7.0), hrs("shaymilan", 0, 7.0), hrs("tremont", 0, 7.0)]
+    prior = [LedgerRow("oakes", date(2026, 1, 19), 20.0),
+             LedgerRow("oakes", date(2026, 1, 12), 40.0)]
+    return build_report(ledger_rows=rows, leaves=[], calendar_entries=[],
+                        roster=ROSTER, monday=JAN26, settings=S,
+                        prior_ledger_rows=rows + prior, progress=progress)
+
+
+def _raise_on_second_call():
+    """Fails on the SECOND call, not the first -- so the test exercises a
+    callback that behaves correctly once and then breaks mid-run, which is
+    what a closed GUI window or a dead Qt signal actually looks like."""
+    state = {"n": 0}
+
+    def cb(label, done, total):
+        state["n"] += 1
+        if state["n"] == 2:
+            raise RuntimeError("progress callback is gone")
+    return cb
+
+
+def test_progress_reports_each_history_window_and_the_current_week():
+    """Four windows are computed; the GUI shows which one is in flight."""
+    calls = []
+    _report_with(progress=lambda label, done, total: calls.append((label, done, total)))
+    labels = [c[0] for c in calls]
+    assert any("current" in l.lower() for l in labels)
+    assert sum(1 for l in labels if "history" in l.lower()) == 3
+    # Monotonic and bounded -- and strengthened past the brief's version, which
+    # only checked non-decreasing order: a callback that reported every step as
+    # done=0 (a real bug -- the GUI's progress bar would never move) would still
+    # satisfy `== sorted(...)`, since a constant list is trivially its own sort.
+    # Requiring as many distinct `done` values as calls rules that out.
+    assert [c[1] for c in calls] == sorted(c[1] for c in calls)
+    assert len({c[1] for c in calls}) == len(calls)
+    assert all(0 <= done <= total for _, done, total in calls)
+    # `total` is the same denominator throughout a single run -- a GUI progress
+    # bar cannot track a moving target.
+    assert len({c[2] for c in calls}) == 1
+
+
+def test_progress_is_optional_and_omitting_it_changes_nothing():
+    """Every existing caller passes nothing; the output must be identical."""
+    a = _report_with(progress=None)
+    b = _report_with(progress=lambda *args: None)
+    assert [m.grand_total for m in a.members] == [m.grand_total for m in b.members]
+    assert [d.kind for d in a.deviations] == [d.kind for d in b.deviations]
+
+
+def test_a_raising_progress_callback_does_not_corrupt_the_report():
+    """A GUI callback that throws (a closed window, a dead signal) must not
+    silently swallow the error and hand back a half-built report -- it must
+    propagate cleanly, so the caller learns its own callback is broken instead
+    of trusting numbers that stopped updating partway through."""
+    with pytest.raises(RuntimeError):
+        _report_with(progress=_raise_on_second_call())
+
+
 def test_an_excluded_member_with_no_hours_is_not_flagged():
     """Management is excluded by design and logs nothing; no noise for them."""
     from datetime import date
