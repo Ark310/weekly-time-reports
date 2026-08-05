@@ -114,7 +114,16 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
         print(f"Fetch failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    stored = roster_store.load_roster()
+    try:
+        stored = roster_store.load_roster()
+    except roster_store.RosterFileUnreadable as exc:
+        # Loud is right — this file holds hand-curated departments, exclusions
+        # and aliases, and the save below would overwrite it. But an operator
+        # deserves the reason and the path, not a traceback.
+        print(f"Roster file unreadable: {exc}", file=sys.stderr)
+        print("Nothing was written. Fix the JSON or move the file aside to "
+              "start again from the seed.", file=sys.stderr)
+        return 1
     roster, roster_devs = roster_store.merge_portal_users(stored, users)
     roster_store.save_roster(roster)
 

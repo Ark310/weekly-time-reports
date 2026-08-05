@@ -162,3 +162,39 @@ def test_run_reports_a_nonzero_code_when_the_fetch_fails(tmp_path):
                fetcher=boom, today=date(2026, 2, 4))
     assert code == 1
     assert list(tmp_path.rglob("*.xlsx")) == []
+
+
+def test_run_reports_a_corrupt_roster_file_clearly_and_writes_nothing(tmp_path, capsys):
+    """A corrupt roster must stop the run with a readable reason, not a traceback.
+
+    The file holds hand-curated departments, exclusions and aliases, and run()
+    calls save_roster unconditionally -- so continuing would overwrite it. The
+    operator needs the path and the reason to act on.
+    """
+    from datetime import date
+
+    from wtr.core.model import CalendarEntry, LeaveRecord, LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    monday = date(2026, 1, 26)
+
+    def fetcher(settings, mon, today):
+        return ([LedgerRow("moretti", monday, 7.5)], [LedgerRow("moretti", monday, 7.5)],
+                [], [], [PortalUser("moretti", "Moretti Zion", CONTOSO, True)],
+                [], [{"UserName": "moretti", "DURATION": "7.5"}])
+
+    roster_file = Path.home() / ".contoso" / "wtr_roster.json"
+    roster_file.parent.mkdir(parents=True, exist_ok=True)
+    roster_file.write_text('{"members": [{"username": "moretti"},]}', encoding="utf-8")
+    original = roster_file.read_text(encoding="utf-8")
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path)],
+               fetcher=fetcher, today=date(2026, 2, 4))
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "Roster file unreadable" in err
+    assert "wtr_roster.json" in err
+    # The corrupt file must survive untouched, and no workbook written.
+    assert roster_file.read_text(encoding="utf-8") == original
+    assert list(tmp_path.rglob("*.xlsx")) == []
