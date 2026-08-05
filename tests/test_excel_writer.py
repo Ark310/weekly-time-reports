@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -360,4 +361,95 @@ def test_no_temp_file_is_left_behind_on_success_or_failure(tmp_path, monkeypatch
     monkeypatch.setattr(openpyxl.Workbook, "save", boom)
     with pytest.raises(OSError):
         write_workbook(sample_report(), target)
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_a_locked_target_directory_raises_workbooklocked_naming_the_directory(
+        tmp_path, monkeypatch):
+    """OneDrive can hold a sync lock on the *directory* mid-sync -- before any
+    workbook content even exists -- which surfaces as a PermissionError out of
+    mkstemp. That must reach the caller as the same actionable WorkbookLocked
+    a locked *file* gets, naming the folder rather than the file."""
+    from wtr.report.excel_writer import WorkbookLocked, write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"PREVIOUS GOOD WORKBOOK")
+
+    def boom(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(tempfile, "mkstemp", boom)
+
+    with pytest.raises(WorkbookLocked) as exc:
+        write_workbook(sample_report(), target)
+    assert str(tmp_path) in str(exc.value)
+    assert target.read_bytes() == b"PREVIOUS GOOD WORKBOOK"
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_a_sharing_violation_on_replace_also_raises_workbooklocked(tmp_path, monkeypatch):
+    """Excel's own lock reliably surfaces as PermissionError, but OneDrive's
+    sync-locking semantics are not guaranteed to match it -- Windows' sharing
+    violation (winerror 32) must be recognized as a lock too, not just the
+    PermissionError subclass."""
+    from wtr.report.excel_writer import WorkbookLocked, write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"PREVIOUS GOOD WORKBOOK")
+
+    def sharing_violation(src, dst):
+        exc = OSError("The process cannot access the file because it is "
+                       "being used by another process")
+        exc.winerror = 32
+        raise exc
+    monkeypatch.setattr(os, "replace", sharing_violation)
+
+    with pytest.raises(WorkbookLocked) as exc:
+        write_workbook(sample_report(), target)
+    assert str(target) in str(exc.value)
+    assert target.read_bytes() == b"PREVIOUS GOOD WORKBOOK"
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_a_non_lock_oserror_on_replace_propagates_untranslated(tmp_path, monkeypatch):
+    """The fix must not over-reach: an OSError with a winerror that is NOT a
+    lock code (disk-full's real winerror is 112, ERROR_DISK_FULL) is not a
+    locked workbook, and reporting 'close it in Excel' for a full disk would
+    send the user after the wrong problem. This is the test that stops the
+    widened translation from catching everything."""
+    from wtr.report.excel_writer import WorkbookLocked, write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"PREVIOUS GOOD WORKBOOK")
+
+    def disk_full(src, dst):
+        exc = OSError("disk full")
+        exc.winerror = 112
+        raise exc
+    monkeypatch.setattr(os, "replace", disk_full)
+
+    with pytest.raises(OSError) as exc:
+        write_workbook(sample_report(), target)
+    assert not isinstance(exc.value, WorkbookLocked)
+    assert target.read_bytes() == b"PREVIOUS GOOD WORKBOOK"
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_a_plain_oserror_with_no_winerror_on_replace_propagates_untranslated(
+        tmp_path, monkeypatch):
+    """Same guard as above, for the platform where OSError carries no
+    winerror attribute at all -- getattr's default must not accidentally
+    match a lock code."""
+    from wtr.report.excel_writer import WorkbookLocked, write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"PREVIOUS GOOD WORKBOOK")
+
+    def plain_oserror(src, dst):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", plain_oserror)
+
+    with pytest.raises(OSError) as exc:
+        write_workbook(sample_report(), target)
+    assert not isinstance(exc.value, WorkbookLocked)
+    assert target.read_bytes() == b"PREVIOUS GOOD WORKBOOK"
     assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]

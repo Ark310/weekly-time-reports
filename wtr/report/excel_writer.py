@@ -243,7 +243,23 @@ def _write_export_sheet(workbook: Workbook, records: Sequence[Mapping[str, objec
 
 
 class WorkbookLocked(Exception):
-    """The target workbook could not be replaced because it is open elsewhere."""
+    """The target workbook, or the folder it lives in, could not be written to
+    because something else holds a lock on it."""
+
+
+def _is_lock_error(exc: OSError) -> bool:
+    """True for the lock-indicating failures the GUI can tell the user how to
+    fix: any PermissionError, or an OSError carrying Windows' sharing/lock
+    violation codes (32 ERROR_SHARING_VIOLATION, 33 ERROR_LOCK_VIOLATION).
+
+    Deliberately narrow: a disk-full OSError has neither, and must propagate
+    unchanged -- telling the user to close Excel when the disk is full sends
+    them after the wrong problem. getattr() keeps this correct on platforms
+    where OSError has no winerror attribute at all.
+    """
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "winerror", None) in (32, 33)
 
 
 def write_workbook(
@@ -259,14 +275,30 @@ def write_workbook(
     the previous workbook untouched instead of a half-written one in its place.
     A temp file elsewhere (e.g. the system temp dir) would make the replace a
     cross-filesystem copy, which is not atomic -- it must stay next to target.
+
+    A lock on either the target's directory (mkstemp, e.g. OneDrive holding a
+    sync lock mid-sync) or the target file itself (os.replace, e.g. Excel has
+    it open) is translated to WorkbookLocked so every caller -- GUI, CLI,
+    replay script -- gets the same actionable error instead of a bare
+    PermissionError/OSError traceback.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".xlsx.tmp")
-    os.close(fd)
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".xlsx.tmp")
+    except OSError as exc:
+        if _is_lock_error(exc):
+            raise WorkbookLocked(
+                f"{target.parent} could not be written to — it is most "
+                f"likely locked by OneDrive sync or a permissions issue. "
+                f"Wait for syncing to finish and try again. The previous "
+                f"workbook is untouched.") from exc
+        raise
+
     tmp_path = Path(tmp_name)
     try:
+        os.close(fd)
         workbook = Workbook()
         workbook.remove(workbook.active)
         write_general_report(workbook, report)
@@ -279,11 +311,13 @@ def write_workbook(
         workbook.save(tmp_path)
         try:
             os.replace(tmp_path, target)
-        except PermissionError as exc:
-            raise WorkbookLocked(
-                f"{target} could not be replaced — it is most likely open in "
-                f"Excel. Close it and try again. The previous workbook is "
-                f"untouched.") from exc
+        except OSError as exc:
+            if _is_lock_error(exc):
+                raise WorkbookLocked(
+                    f"{target} could not be replaced — it is most likely "
+                    f"open in Excel. Close it and try again. The previous "
+                    f"workbook is untouched.") from exc
+            raise
     finally:
         tmp_path.unlink(missing_ok=True)
     return target
