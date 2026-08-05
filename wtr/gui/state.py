@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from wtr.core.model import Deviation, RosterEntry, Settings
+from wtr.store import config as _config
 from wtr.store.roster import load_roster as _load_roster
 from wtr.store.roster import merge_portal_users as _merge_portal_users
 from wtr.store.roster import save_roster as _save_roster
@@ -70,13 +71,64 @@ class AppState:
         """
         roster = _load_roster(path)
         selected = {entry.username for entry in roster if entry.included}
-        return cls(roster=roster, selected=selected, settings=Settings())
+        return cls(roster=roster, selected=selected, settings=cls._load_settings())
+
+    @staticmethod
+    def _load_settings() -> Settings:
+        """Rebuild Settings from the persisted config, not from defaults.
+
+        Without this a rules change worked for one session and silently reverted
+        on the next launch -- the sort of thing that quietly erodes trust in
+        every number the report prints.
+
+        `holiday_locations` is stored as a JSON list but Settings wants a
+        frozenset. The engine's location filter compares exactly, so handing it
+        a list changes behaviour rather than failing loudly.
+
+        A corrupt or absent settings file falls back to defaults without
+        raising, which is `config.load()`'s deliberate behaviour and the right
+        asymmetry against the roster: losing tunable rules is recoverable,
+        losing a curated roster is not.
+        """
+        cfg = _config.load()
+        defaults = Settings()
+        return Settings(
+            regular_days_baseline=float(
+                cfg.get("regular_days_baseline", defaults.regular_days_baseline)),
+            standard_hours=float(cfg.get("standard_hours", defaults.standard_hours)),
+            half_day_weight=float(cfg.get("half_day_weight", defaults.half_day_weight)),
+            red_threshold=float(cfg.get("red_threshold", defaults.red_threshold)),
+            holiday_locations=frozenset(
+                cfg.get("holiday_locations") or defaults.holiday_locations),
+        )
 
     def save(self, path: Path | None = None) -> Path:
         """Persist the roster exactly as it stands. Thin delegation -- the
         write itself (atomic replace, on-disk schema) lives in
-        wtr.store.roster, which already owns that."""
+        wtr.store.roster, which already owns that.
+
+        Also persists the rules, so a baseline set for a holiday week survives a
+        restart. The config write merges over everything already on disk:
+        `config.save()` merges its argument over DEFAULTS, so writing only the
+        five Settings fields would wipe the user's configured `username` and the
+        CLI would then fail with "No username configured".
+        """
+        _config.save({**_config.load(), **self._settings_fields()})
         return _save_roster(self.roster, path)
+
+    def _settings_fields(self) -> dict[str, object]:
+        """The Settings fields in the flat, JSON-friendly shape config.py stores.
+
+        holiday_locations goes back out as a sorted list so the file is stable
+        between writes -- a frozenset's iteration order is not.
+        """
+        return {
+            "regular_days_baseline": self.settings.regular_days_baseline,
+            "standard_hours": self.settings.standard_hours,
+            "half_day_weight": self.settings.half_day_weight,
+            "red_threshold": self.settings.red_threshold,
+            "holiday_locations": sorted(self.settings.holiday_locations),
+        }
 
     def merge_portal_users(self, users: Sequence["PortalUser"]) -> list[Deviation]:
         """Reconcile the roster against the portal's Contoso user list and

@@ -378,3 +378,80 @@ def test_merge_portal_users_with_an_empty_list_yields_one_deviation_and_drops_no
 
     assert [d.kind for d in deviations] == ["roster_portal_list_empty"]
     assert state.roster == before
+
+
+# --- settings persistence -------------------------------------------------
+
+def _isolated_home(monkeypatch, tmp_path):
+    """Point Path.home() at tmp_path. The real ~/.contoso/ holds a working
+    username and a curated 78-member roster; no test may go near it."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    return tmp_path
+
+
+def test_a_rules_change_survives_a_save_and_reload(monkeypatch, tmp_path):
+    """Without this, a baseline set for a holiday week worked for one session and
+    silently reverted on the next launch -- quietly eroding trust in every number
+    the report prints."""
+    from wtr.gui.state import AppState
+
+    _isolated_home(monkeypatch, tmp_path)
+    state = AppState.load()
+    state.set_rule("regular_days_baseline", 3.86)
+    state.save()
+
+    reloaded = AppState.load()
+    assert reloaded.settings.regular_days_baseline == pytest.approx(3.86)
+
+
+def test_holiday_locations_come_back_as_a_frozenset_not_a_list(monkeypatch, tmp_path):
+    """Stored as a JSON list, but the engine's location filter compares exactly
+    against a frozenset -- handing it a list changes behaviour silently rather
+    than failing loudly."""
+    from wtr.gui.state import AppState
+
+    _isolated_home(monkeypatch, tmp_path)
+    AppState.load().save()
+    settings = AppState.load().settings
+    assert isinstance(settings.holiday_locations, frozenset)
+    assert settings.holiday_locations == frozenset({"Offshore", "Karachi"})
+
+
+def test_a_rules_only_save_does_not_wipe_the_configured_username(monkeypatch, tmp_path):
+    """config.save() merges over DEFAULTS, so writing only the five Settings
+    fields would erase `username` and the CLI would then refuse to run with
+    "No username configured"."""
+    from wtr.gui.state import AppState
+    from wtr.store import config
+
+    _isolated_home(monkeypatch, tmp_path)
+    config.save({"username": "AbdulK", "output_root": "C:/reports"})
+
+    state = AppState.load()
+    state.set_rule("red_threshold", 6.5)
+    state.save()
+
+    cfg = config.load()
+    assert cfg["username"] == "AbdulK"
+    assert cfg["output_root"] == "C:/reports"
+    assert cfg["red_threshold"] == pytest.approx(6.5)
+
+
+def test_an_absent_settings_file_falls_back_to_defaults_without_raising(monkeypatch, tmp_path):
+    """Deliberate asymmetry against the roster: losing tunable rules is
+    recoverable, losing a curated roster is not."""
+    from wtr.gui.state import AppState
+
+    _isolated_home(monkeypatch, tmp_path)
+    settings = AppState.load().settings
+    assert settings.regular_days_baseline == pytest.approx(4.86)
+
+
+def test_a_corrupt_settings_file_falls_back_to_defaults_without_raising(monkeypatch, tmp_path):
+    from wtr.gui.state import AppState
+
+    _isolated_home(monkeypatch, tmp_path)
+    cfg_dir = tmp_path / ".contoso"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "wtr_settings.json").write_text("{not json", encoding="utf-8")
+    assert AppState.load().settings.standard_hours == pytest.approx(7.0)
