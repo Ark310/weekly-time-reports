@@ -8,7 +8,11 @@ attached.
 """
 from __future__ import annotations
 
+import re
+
 from wtr.report import brand
+
+_ARGB_RE = re.compile(r"^[0-9A-Fa-f]{8}$")
 
 # Spec §7 names this a warm accent with no brand.py equivalent -- there is
 # nothing in the workbook's palette to derive it from, so it is the one
@@ -19,13 +23,17 @@ WARM = "#de9b6f"
 def css_hex(argb: str) -> str:
     """Convert an openpyxl ARGB hex ("FF51639E") to CSS ("#51639e").
 
-    Idempotent: a value that already looks like CSS (leading "#") is
-    returned unchanged rather than re-prefixed or re-cased. That lets other
-    code hand any palette value -- already-derived or not -- to this
-    function without first checking which kind it has.
+    Strict, not idempotent: raises ValueError on anything that is not an
+    8-character ARGB hex string. This function's whole job is to enforce
+    "derive the palette from brand.py's ARGB values, never re-type a CSS
+    literal" -- accepting an already-#-prefixed string unchanged would let
+    a hand-typed value that bypassed that rule pass through silently
+    instead of failing loudly, which is not this codebase's style
+    elsewhere (fail loudly on a locked workbook, on an unexpected page
+    size, and so on).
     """
-    if argb.startswith("#"):
-        return argb
+    if not _ARGB_RE.match(argb):
+        raise ValueError(f"css_hex() expects an 8-character ARGB hex string, got {argb!r}")
     return "#" + argb[-6:].lower()
 
 

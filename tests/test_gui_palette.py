@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from wtr.report import brand
 
 
@@ -9,7 +11,18 @@ def test_css_hex_converts_openpyxl_argb():
     from wtr.gui.palette import css_hex
     assert css_hex("FF51639E") == "#51639e"
     assert css_hex("FF3F4F82") == "#3f4f82"
-    assert css_hex("#already") == "#already"     # idempotent, not double-prefixed
+
+
+def test_css_hex_rejects_anything_that_is_not_argb():
+    """css_hex's whole job is to enforce 'derive the palette from brand.py's
+    ARGB, never re-type a CSS literal'. Accepting an already-#-prefixed
+    string unchanged (the original idempotent design) would let a value
+    that bypassed that rule pass through silently; raising forces the
+    caller to notice instead."""
+    from wtr.gui.palette import css_hex
+    for bad in ("#51639e", "FF51639", "FF51639EAB", "GG51639E", ""):
+        with pytest.raises(ValueError):
+            css_hex(bad)
 
 
 def test_the_palette_is_derived_from_brand_not_retyped():
@@ -48,20 +61,24 @@ def test_palette_never_reaches_into_brands_private_names():
             raise AssertionError(f"reaches into private brand.{node.attr}")
 
 
-def test_stylesheet_mentions_the_brand_colour_and_is_not_empty():
+def test_stylesheet_contains_the_brand_colour_and_styles_the_widgets_it_names():
+    """Length was never a meaningful signal here -- 100 characters of
+    whitespace would have passed the original len(css) > 100 check. Replaced
+    with checks that the stylesheet actually targets the widgets palette.py's
+    own docstring says it styles, not just that BRAND appears somewhere."""
     from wtr.gui.palette import BRAND, stylesheet
     css = stylesheet()
     assert BRAND in css
-    assert len(css) > 100
+    for selector in ("QMainWindow", "QPushButton", "QHeaderView::section",
+                      "QProgressBar", 'QLabel[flagged="true"]'):
+        assert selector in css, f"{selector!r} is not styled"
 
 
 def test_each_derived_colour_is_used_as_a_real_css_property_value():
-    """The test above only checks that BRAND appears *somewhere* in a string
-    over 100 characters -- a stylesheet that dumped every colour into a
-    docstring-style comment, and did no actual styling with them, would still
-    pass it. This checks each colour is actually assigned to a CSS property
-    (":  <colour>;"), which a comment-only or unused-constant stylesheet would
-    fail."""
+    """Complements the test above: that one confirms the named widgets are
+    styled at all, this confirms each derived colour is actually assigned to
+    a CSS property (": <colour>;"), which a comment-only or unused-constant
+    stylesheet would fail even if it happened to mention every selector."""
     from wtr.gui.palette import BRAND, BRAND_DEEP, WARM, RED_FLAG_BG, RED_FLAG_FG, stylesheet
     css = stylesheet()
     for colour in (BRAND, BRAND_DEEP, WARM, RED_FLAG_BG, RED_FLAG_FG):
