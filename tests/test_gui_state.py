@@ -58,10 +58,20 @@ def test_state_module_imports_with_pyside6_poisoned(monkeypatch):
 
 def test_departments_group_the_roster_and_exclude_nothing():
     """The editor shows everyone, including excluded members -- that is how the
-    user changes their mind about them."""
-    state = _state([("moretti", "Development", True), ("wynn", "Management", False)])
-    assert set(state.departments()) == {"Development", "Management"}
+    user changes their mind about them.
 
+    Asserts the group CONTENTS, not just the keys. Checking keys alone passes
+    against an implementation that creates the department key but appends only
+    included members -- silently hiding every excluded person from the editor
+    that exists to un-exclude them.
+    """
+    from wtr.gui.state import AppState
+
+    state = _state([("moretti", "Development", True), ("wynn", "Management", False)])
+    groups = state.departments()
+    assert set(groups) == {"Development", "Management"}
+    assert [e.username for e in groups["Development"]] == ["moretti"]
+    assert [e.username for e in groups["Management"]] == ["wynn"]   # excluded, still listed
 
 def test_department_order_puts_management_and_the_undecided_group_last():
     """Real departments sort alphabetically; Management is deliberately
@@ -455,3 +465,52 @@ def test_a_corrupt_settings_file_falls_back_to_defaults_without_raising(monkeypa
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "wtr_settings.json").write_text("{not json", encoding="utf-8")
     assert AppState.load().settings.standard_hours == pytest.approx(7.0)
+
+
+def test_a_lowercase_department_still_sorts_after_the_real_ones():
+    """Task 7's department cell is free text, so a user can type "management".
+    Case-sensitive demotion would sort it alphabetically among real departments."""
+    from wtr.gui.state import AppState
+
+    state = _state([("a", "SQA", True), ("m", "management", True), ("u", "", False)])
+    assert list(state.departments()) == ["SQA", "management", ""]
+
+
+def test_a_nan_baseline_is_refused_like_any_non_positive_value():
+    """`value <= 0` lets NaN through -- every NaN comparison is False -- and a NaN
+    baseline makes Days Reported NaN for every member."""
+    from wtr.gui.state import AppState
+
+    state = _state([("a", "SQA", True)])
+    state.set_rule("regular_days_baseline", float("nan"))
+    assert state.settings.regular_days_baseline == pytest.approx(4.86)
+
+
+def test_set_aliases_replaces_the_whole_tuple_so_a_wrong_alias_can_be_removed():
+    """Task 7 edits aliases as a freely-editable cell, so append-only add_alias
+    is not enough. Without a replace method the dataclasses.replace would live
+    inside the Qt widget, untestable without a display."""
+    from wtr.gui.state import AppState
+
+    state = _state([("A.Patel", "CSQA", True)])
+    state.set_aliases("A.Patel", ["Duarte.Patel", "typo.name"])
+    state.set_aliases("A.Patel", ["Duarte.Patel"])          # remove the typo
+    assert state.departments()["CSQA"][0].aliases == ("Duarte.Patel",)
+
+
+def test_set_aliases_cleans_blanks_duplicates_and_self_reference():
+    """The cell is free text: a trailing comma is inevitable, and aliasing a
+    username to itself would be meaningless."""
+    from wtr.gui.state import AppState
+
+    state = _state([("a", "SQA", True)])
+    state.set_aliases("a", ["  X ", "", "X", "a", "Y"])
+    assert state.departments()["SQA"][0].aliases == ("X", "Y")
+
+
+def test_set_aliases_raises_for_an_unknown_username():
+    from wtr.gui.state import AppState
+
+    state = _state([("a", "SQA", True)])
+    with pytest.raises(KeyError):
+        state.set_aliases("nope", ["X"])

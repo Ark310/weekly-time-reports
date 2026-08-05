@@ -40,9 +40,12 @@ def _department_sort_key(name: str) -> tuple[int, str]:
     and the empty-department group -- the undecided members -- sorts last
     of all, so they are visible at the end of the list rather than buried
     inside it."""
-    if name == "":
+    if name.strip() == "":
         return (2, "")
-    if name == "Management":
+    if name.strip().lower() == "management":
+        # Case- and space-insensitive on purpose: Task 7's department cell is a
+        # free-text combo, so a user can type "management" and would otherwise
+        # see it sort alphabetically among the real departments.
         return (1, name.lower())
     return (0, name.lower())
 
@@ -229,6 +232,26 @@ class AppState:
                 return
         raise KeyError(username)
 
+    def set_aliases(self, username: str, aliases: Sequence[str]) -> None:
+        """Replace a member's whole alias tuple.
+
+        Task 7's roster editor edits aliases as a freely-editable cell, so it
+        needs replace and not only `add_alias`'s append -- a wrong alias has to
+        be removable. Without this the dataclasses.replace lives inside the Qt
+        widget, where it cannot be tested without a display.
+
+        Blank entries are dropped and duplicates collapsed, preserving first-seen
+        order, because the cell is free text and a trailing comma is inevitable.
+        Aliases matter: losing the `Duarte.Patel` -> `A.Patel` alias splits that
+        person's four-week history in two and their escalation count goes wrong.
+        """
+        seen: dict[str, None] = {}
+        for alias in aliases:
+            cleaned = str(alias).strip()
+            if cleaned and cleaned != username:
+                seen.setdefault(cleaned, None)
+        self._replace_entry(username, aliases=tuple(seen))
+
     # -------------------------------------------------------------- rules
 
     def set_rule(self, name: str, value: float) -> None:
@@ -239,7 +262,10 @@ class AppState:
         previous value in place: Days Reported divides by it, so zero makes
         every average N/A and a negative value inverts the whole report.
         """
-        if name == "regular_days_baseline" and value <= 0:
+        if name == "regular_days_baseline" and not value > 0:
+            # `not value > 0` rather than `value <= 0`: every NaN comparison is
+            # False, so NaN would slip past the latter and make Days Reported
+            # NaN for everyone.
             return
         self.settings = dataclasses.replace(self.settings, **{name: value})
 
