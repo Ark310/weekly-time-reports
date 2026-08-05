@@ -1,0 +1,100 @@
+"""Qt stylesheet and brand colours, derived from the workbook's own palette.
+
+Colours are converted from wtr/report/brand.py rather than re-typed here -- a
+second copy of a hex value drifts, and then the window and the workbook
+disagree about Contoso's own colour. This module must not import PySide6:
+it returns a stylesheet string, which keeps it testable with no display
+attached.
+"""
+from __future__ import annotations
+
+from wtr.report import brand
+
+# Spec §7 names this a warm accent with no brand.py equivalent -- there is
+# nothing in the workbook's palette to derive it from, so it is the one
+# colour here that is a value rather than a conversion.
+WARM = "#de9b6f"
+
+
+def css_hex(argb: str) -> str:
+    """Convert an openpyxl ARGB hex ("FF51639E") to CSS ("#51639e").
+
+    Idempotent: a value that already looks like CSS (leading "#") is
+    returned unchanged rather than re-prefixed or re-cased. That lets other
+    code hand any palette value -- already-derived or not -- to this
+    function without first checking which kind it has.
+    """
+    if argb.startswith("#"):
+        return argb
+    return "#" + argb[-6:].lower()
+
+
+BRAND = css_hex(brand.BRAND)
+BRAND_DEEP = css_hex(brand.BRAND_DEEP)
+
+# Matches the workbook's own red text (wtr.report.brand._RED_FONT), so a
+# below-threshold average flagged in the preview panel (Task 8) reads as the
+# same red the workbook renders it in -- not a second, independently chosen
+# red that could drift from it.
+RED_FLAG = css_hex(brand._RED_FONT.color.rgb)
+
+
+def stylesheet() -> str:
+    """The application-wide Qt stylesheet, built from the derived palette.
+
+    The header uses BRAND/white the same way the workbook's header row does
+    (wtr.report.brand.HEADER_FILL/HEADER_FONT); buttons use BRAND_DEEP with a
+    BRAND hover; WARM accents the progress bar; RED_FLAG marks flagged text,
+    matching the preview panel's below-threshold highlight to the workbook.
+    """
+    return f"""
+    QMainWindow, QWidget {{
+        background-color: #ffffff;
+        color: #1a1a1a;
+        font-family: "Segoe UI", sans-serif;
+    }}
+
+    #header {{
+        background-color: {BRAND};
+    }}
+    #header QLabel {{
+        color: #ffffff;
+        font-weight: bold;
+    }}
+
+    QPushButton {{
+        background-color: {BRAND_DEEP};
+        color: #ffffff;
+        border: none;
+        border-radius: 4px;
+        padding: 6px 14px;
+    }}
+    QPushButton:hover {{
+        background-color: {BRAND};
+    }}
+    QPushButton:disabled {{
+        background-color: #b7bcd6;
+        color: #eeeeee;
+    }}
+
+    QHeaderView::section {{
+        background-color: {BRAND_DEEP};
+        color: #ffffff;
+        padding: 4px;
+        border: none;
+    }}
+
+    QProgressBar {{
+        border: 1px solid {BRAND_DEEP};
+        border-radius: 3px;
+        text-align: center;
+    }}
+    QProgressBar::chunk {{
+        background-color: {WARM};
+    }}
+
+    QLabel[flagged="true"] {{
+        color: {RED_FLAG};
+        font-weight: bold;
+    }}
+    """
