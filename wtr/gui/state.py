@@ -150,11 +150,18 @@ class AppState:
         """Swap one roster entry for a dataclasses.replace() copy, in place.
         RosterEntry is frozen -- this is the only way to edit it that keeps
         the alias-tuple contract intact; object.__setattr__ would work
-        around the freeze instead of respecting it."""
+        around the freeze instead of respecting it.
+
+        Raises KeyError for an unknown username rather than doing nothing.
+        A view calling this with a username not on the roster is a bug in
+        the view, and this project's governing rule is that nothing
+        affecting a number is ever silently dropped -- an edit that
+        vanished with no feedback is exactly that."""
         for i, entry in enumerate(self.roster):
             if entry.username == username:
                 self.roster[i] = dataclasses.replace(entry, **changes)
                 return
+        raise KeyError(username)
 
     def set_department(self, username: str, department: str) -> None:
         self._replace_entry(username, department=department)
@@ -168,6 +175,7 @@ class AppState:
                 if alias not in entry.aliases:
                     self._replace_entry(username, aliases=entry.aliases + (alias,))
                 return
+        raise KeyError(username)
 
     # -------------------------------------------------------------- rules
 

@@ -232,6 +232,28 @@ def test_add_alias_is_idempotent():
     assert entry.aliases == ("Duarte.Patel",)
 
 
+def test_set_department_raises_for_an_unknown_username():
+    """A view calling this with a username not on the roster is a bug in the
+    view. Doing nothing would make that edit vanish with no feedback --
+    this project's governing rule is that nothing affecting a number is
+    ever silently dropped."""
+    state = _state([("a", "SQA", True)])
+    with pytest.raises(KeyError):
+        state.set_department("nobody", "CSQA")
+
+
+def test_set_included_raises_for_an_unknown_username():
+    state = _state([("a", "SQA", True)])
+    with pytest.raises(KeyError):
+        state.set_included("nobody", False)
+
+
+def test_add_alias_raises_for_an_unknown_username():
+    state = _state([("a", "SQA", True)])
+    with pytest.raises(KeyError):
+        state.add_alias("nobody", "some.alias")
+
+
 # --------------------------------------------------------------------- rules
 
 def test_set_rule_replaces_a_settings_field():
