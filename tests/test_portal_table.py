@@ -245,3 +245,27 @@ def test_a_short_final_page_that_stalls_exits_cleanly_without_raising():
     _, rows = read_all_rows(StalledPage(3), key_header="ID", pager=LEAVES_PAGER,
                             adapter="fake", rows_per_page="100")
     assert len(rows) == 3
+
+
+def test_select_rows_per_page_raises_when_no_select_exists():
+    """A table whose page size cannot be set cannot be reliably harvested.
+
+    This used to no-op silently, leaving the table at its 10-row default while
+    the caller believed it held 100 -- so every page read as "short" against the
+    requested size and a genuine pagination stall returned partial data with no
+    error. Leaves survived on max_pages alone (82 pages needed at 10/page);
+    holidays and users would not have, both being under 40 pages at 10/page.
+    """
+    from wtr.portal.table import _PlaywrightAdapter
+
+    class NoSelect:
+        def locator(self, sel):
+            class L:
+                def count(self): return 0
+                @property
+                def first(self): return self
+            return L()
+
+    adapter = _PlaywrightAdapter(NoSelect(), LEAVES_PAGER)
+    with pytest.raises(RuntimeError, match="no rows-per-page"):
+        adapter.select_rows_per_page("100")

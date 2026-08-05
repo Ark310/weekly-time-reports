@@ -251,3 +251,37 @@ def test_export_sheet_headers_union_every_record_not_just_the_first():
                {"UserName": "b", "DURATION": "2", "Department": "SQA"}]
     assert _union_headers(records) == ["UserName", "DURATION", "Department"]
     assert _union_headers([]) == []
+
+
+def test_export_sheet_keeps_a_column_that_only_a_later_record_carries(tmp_path):
+    """Integration cover for the header union, not just the helper.
+
+    fetch_ledger concatenates the YTD and Last Year exports in January, and
+    observed exports have had 14, 16 and 18 columns with differing extras. With
+    headers taken from records[0] alone, a column unique to the Last Year file
+    vanished from the audit sheet -- and the unit test on _union_headers alone
+    would not have noticed, because reverting the call site kept every test
+    green.
+    """
+    from datetime import date
+
+    import openpyxl
+
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LedgerRow, RosterEntry, Settings
+    from wtr.report.excel_writer import write_workbook
+
+    monday = date(2026, 1, 26)
+    report = build_report(
+        ledger_rows=[LedgerRow("moretti", monday, 7.5)], leaves=[],
+        calendar_entries=[], roster=[RosterEntry("moretti", "K", "Development")],
+        monday=monday, settings=Settings())
+    records = [{"UserName": "moretti", "DURATION": "7.5"},
+               {"UserName": "moretti", "DURATION": "3.0", "OnlyInLastYear": "x"}]
+
+    path = write_workbook(report, tmp_path / "wb.xlsx", raw_records=records)
+    wb = openpyxl.load_workbook(path, read_only=True)
+    ws = wb["export"]
+    headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
+    wb.close()
+    assert "OnlyInLastYear" in headers, headers

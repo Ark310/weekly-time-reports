@@ -6,7 +6,7 @@ HEADERS = ["Username", "Name", "Organization", "Email", "Admin", "Project Admin"
            "Active", "External", "Forced Project", "Default Query",
            "Notifications", "Last Login", "Created By", "Actions"]
 ROWS = [
-    ["a.brooks", "Cameron Brooks", "Woodgrove Bank", "user@woodgrove.example", "", "", "Active",
+    ["a.brooks", "Outside Person", "Other Company", "user@example.invalid", "", "", "Active",
      "", "Business Modeling", "Open Tickets", "", "01/06/2026", "hjacobs", ""],
     ["a.kendall", "Dawson Kendall", "Contoso", "-", "", "", "Active", "", "-",
      "open tickets", "", "07/29/2026", "vera", ""],
@@ -75,7 +75,7 @@ def test_a_blank_username_on_a_non_contoso_row_is_dropped_without_deviation():
     reversed, another company's blank-username row would wrongly surface as
     our missing_username deviation -- exactly the kind of leak the brief's
     "dropped silently" rule exists to prevent."""
-    bad = ROWS + [["", "Nobody Foreign", "Woodgrove Bank", "-", "", "", "Active",
+    bad = ROWS + [["", "Nobody Foreign", "Other Company", "-", "", "", "Active",
                    "", "-", "-", "", "-", "-", ""]]
     users, devs = parse_user_rows(bad, HEADERS)
     assert devs == []

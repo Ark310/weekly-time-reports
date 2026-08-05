@@ -63,8 +63,8 @@ def test_columns_are_read_by_name_so_a_reordered_export_still_parses(tmp_path):
     header = ("UserName,TASK_DATE,DURATION,Client,SupportId,TfsId,SupportDesc,"
               "TimeDesc,SupportCategory,TimeTask,BILLABLE,DONOT_BILL,ID,"
               "AssignedTo,CSQAOwner,CategoryBillable")
-    row = ("xavier,2026-01-31T00:00:00,4.5,Woodgrove Bank,68157,13930,Payment gateway config,"
-           "Coding,Config Script,Coding,YES,False,487018,xavier,fenwick,False")
+    row = ("xavier,2026-01-31T00:00:00,4.5,ClientC,68157,13930,Integration scripts,"
+           "Coding,Config Script,Coding,YES,False,487018,xavier,reviewer-b,False")
     path = tmp_path / "reordered.csv"
     path.write_text(header + "\n" + row + "\n", encoding="utf-8-sig")
 
@@ -124,3 +124,33 @@ def test_needs_last_year_counts_the_current_window_not_only_the_priors():
 def test_the_two_report_names_are_the_ones_recon_recorded():
     assert REPORT_YTD == "Time Ledger Review (YTD)"
     assert REPORT_LAST_YEAR == "Time Ledger Review (Last Year)"
+
+
+def test_windows_outside_coverage_catches_a_week_two_years_back():
+    """Fixing the reference year alone only moved the boundary one year.
+
+    `--week 2024-11-04` run in 2026 needs 2024 data. needs_last_year returns
+    True, so YTD(2026) + Last Year(2025) are fetched -- neither holds a 2024
+    row. The export is non-empty so the empty-export guard stays silent, and no
+    name goes unresolved so unknown_ledger_user stays silent: every member at
+    H=0.00 / M=0.00 with the escalation column lit and ZERO deviations. That is
+    the worst output this tool can produce.
+    """
+    from wtr.portal.ledger import coverage_years, windows_outside_coverage
+
+    today = date(2026, 8, 4)
+    assert coverage_years(today) == {2025, 2026}
+    assert len(windows_outside_coverage(date(2024, 11, 4), today)) == 4
+    # A future week is unreachable for the same reason.
+    assert len(windows_outside_coverage(date(2027, 6, 7), today)) == 4
+
+
+def test_windows_inside_coverage_are_not_flagged():
+    """One year back and the current year are both genuinely available."""
+    from wtr.portal.ledger import windows_outside_coverage
+
+    today = date(2026, 8, 4)
+    assert windows_outside_coverage(date(2025, 11, 10), today) == []
+    assert windows_outside_coverage(date(2026, 7, 6), today) == []
+    # January, where the four windows straddle the two available reports.
+    assert windows_outside_coverage(date(2026, 1, 5), today) == []

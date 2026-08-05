@@ -184,7 +184,7 @@ def test_sunday_hours_are_reported_as_a_deviation():
 
 def test_unknown_ledger_and_leave_users_reach_the_deviation_log():
     rows = [hrs("oakes", 0, 7.0), hrs("nolan", 0, 6.0)]
-    leaves = [LeaveRecord("fenwick", "Leave", JAN26, JAN26)]
+    leaves = [LeaveRecord("reviewer-b", "Leave", JAN26, JAN26)]
     rep = build_report(ledger_rows=rows, leaves=leaves, calendar_entries=[],
                        roster=ROSTER, monday=JAN26, settings=S)
     kinds = {d.kind for d in rep.deviations}
@@ -197,12 +197,12 @@ def test_history_window_anomalies_are_tagged_with_their_week_label():
 
     oakes's Bereavement record falls only in week -1 (Jan 19-24), so it changes
     that week's average (which feeds O/P/Q and then R/S on this report) and must
-    leave a trace naming that week. fenwick's leave is a current-week anomaly and
+    leave a trace naming that week. reviewer-b's leave is a current-week anomaly and
     carries no such tag.
     """
     leaves = [
         LeaveRecord("oakes", "Bereavement", date(2026, 1, 19), date(2026, 1, 19)),
-        LeaveRecord("fenwick", "Leave", JAN26, JAN26),
+        LeaveRecord("reviewer-b", "Leave", JAN26, JAN26),
     ]
     rep = build_report(ledger_rows=[hrs("oakes", 0, 7.0)], leaves=leaves,
                        calendar_entries=[], roster=ROSTER, monday=JAN26, settings=S)

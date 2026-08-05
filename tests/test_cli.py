@@ -198,3 +198,59 @@ def test_run_reports_a_corrupt_roster_file_clearly_and_writes_nothing(tmp_path, 
     # The corrupt file must survive untouched, and no workbook written.
     assert roster_file.read_text(encoding="utf-8") == original
     assert list(tmp_path.rglob("*.xlsx")) == []
+
+
+def test_run_passes_the_real_today_to_the_fetcher_not_the_target_monday(tmp_path):
+    """The Critical this guards has already shipped wrong once.
+
+    fetch_ledger decides whether to pull the Last Year report by comparing the
+    needed windows against `today.year`. Passing the target Monday instead --
+    `fetch_ledger(browser, monday, tmp, monday)`, a one-token slip and exactly
+    the confusion behind the original bug -- restores the all-zero report, and
+    no other test in the suite would notice: every fake takes `today`
+    positionally and none checks its value.
+    """
+    from datetime import date
+
+    from wtr.core.model import LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    monday = date(2026, 1, 26)
+    run_today = date(2026, 2, 4)
+    seen = {}
+
+    def fetcher(settings, mon, today):
+        seen["mon"] = mon
+        seen["today"] = today
+        rows = [LedgerRow("moretti", monday, 7.5)]
+        return (rows, rows, [], [],
+                [PortalUser("moretti", "Moretti Zion", CONTOSO, True)],
+                [], [{"UserName": "moretti", "DURATION": "7.5"}])
+
+    assert run(["--week", "2026-01-26", "--output", str(tmp_path)],
+               fetcher=fetcher, today=run_today) == 0
+    assert seen["mon"] == monday
+    assert seen["today"] == run_today
+    assert seen["today"] != seen["mon"], "today must not be the target Monday"
+
+
+def test_default_run_passes_the_actual_current_date_as_today(tmp_path, monkeypatch):
+    """With no --week, `today` must still be the real run date, not derived
+    from the resolved Monday."""
+    from datetime import date
+
+    from wtr.core.model import LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    seen = {}
+
+    def fetcher(settings, mon, today):
+        seen["mon"], seen["today"] = mon, today
+        rows = [LedgerRow("moretti", mon, 7.5)]
+        return (rows, rows, [], [],
+                [PortalUser("moretti", "Moretti Zion", CONTOSO, True)],
+                [], [{"UserName": "moretti", "DURATION": "7.5"}])
+
+    run(["--output", str(tmp_path)], fetcher=fetcher, today=date(2027, 1, 6))
+    assert seen["today"] == date(2027, 1, 6)
+    assert seen["mon"] == date(2026, 12, 28)      # last complete week
