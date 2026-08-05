@@ -8,6 +8,19 @@ def test_leave_styling_matches_the_historical_sheets():
     assert brand.LEAVE_FONT.color.rgb == "FF9C5700"
 
 
+def test_red_bg_and_fg_are_public_and_feed_the_red_rule():
+    """RED_BG/RED_FG are public so wtr.gui.palette (Task 3) can derive the
+    preview panel's flagged-cell colours without reaching into the
+    underscore-prefixed _RED_FILL/_RED_FONT. Promoting them to public
+    constants must not change what red_rule() actually renders -- a pure
+    refactor, not a colour change."""
+    assert brand.RED_BG == "FFFFC7CE"
+    assert brand.RED_FG == "FF9C0006"
+    red = brand.red_rule(7.0)
+    assert red.dxf.fill.fgColor.rgb == brand.RED_BG
+    assert red.dxf.font.color.rgb == brand.RED_FG
+
+
 def test_date_and_hours_number_formats():
     assert brand.DATE_FORMAT == "mm-dd-yy"
     assert brand.HOURS_FORMAT == "0.00"

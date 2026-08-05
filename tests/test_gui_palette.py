@@ -20,13 +20,32 @@ def test_the_palette_is_derived_from_brand_not_retyped():
     assert palette.BRAND_DEEP == palette.css_hex(brand.BRAND_DEEP)
 
 
-def test_red_flag_matches_the_workbooks_own_red_text():
-    """Task 8 flags a below-threshold average red 'matching the workbook'. If
-    RED_FLAG were an independently chosen red instead of a conversion of the
-    workbook's own red text colour, the preview panel and the workbook could
-    show two different reds for the same condition."""
-    from wtr.gui.palette import RED_FLAG, css_hex
-    assert RED_FLAG == css_hex(brand._RED_FONT.color.rgb)
+def test_red_flag_pair_matches_the_workbooks_own_red_rule():
+    """Task 8 flags a below-threshold average red 'matching the workbook'.
+    The workbook's red is a pair -- pale pink fill *with* dark red text via
+    red_rule() -- so a single colour cannot match it: a cell tinted the text
+    colour as a background would be near-black with unreadable text, the
+    inverse of the workbook. Derived from brand.py's public RED_BG/RED_FG,
+    not an independently chosen red that could drift from either half."""
+    from wtr.gui.palette import RED_FLAG_BG, RED_FLAG_FG, css_hex
+    assert RED_FLAG_BG == css_hex(brand.RED_BG)
+    assert RED_FLAG_FG == css_hex(brand.RED_FG)
+
+
+def test_palette_never_reaches_into_brands_private_names():
+    """brand.py exposes RED_BG/RED_FG publicly for exactly this purpose.
+    Reaching into brand._RED_FILL or brand._RED_FONT instead works today,
+    but the leading underscore is a signal that those names are free to
+    change without notice -- reaching past it breaks silently later."""
+    import ast
+    import inspect
+    from wtr.gui import palette
+
+    tree = ast.parse(inspect.getsource(palette))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "brand" and node.attr.startswith("_")):
+            raise AssertionError(f"reaches into private brand.{node.attr}")
 
 
 def test_stylesheet_mentions_the_brand_colour_and_is_not_empty():
@@ -43,9 +62,9 @@ def test_each_derived_colour_is_used_as_a_real_css_property_value():
     pass it. This checks each colour is actually assigned to a CSS property
     (":  <colour>;"), which a comment-only or unused-constant stylesheet would
     fail."""
-    from wtr.gui.palette import BRAND, BRAND_DEEP, WARM, RED_FLAG, stylesheet
+    from wtr.gui.palette import BRAND, BRAND_DEEP, WARM, RED_FLAG_BG, RED_FLAG_FG, stylesheet
     css = stylesheet()
-    for colour in (BRAND, BRAND_DEEP, WARM, RED_FLAG):
+    for colour in (BRAND, BRAND_DEEP, WARM, RED_FLAG_BG, RED_FLAG_FG):
         assert re.search(rf":\s*{re.escape(colour)}\s*;", css), (
             f"{colour!r} never appears as a CSS property value"
         )

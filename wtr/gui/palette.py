@@ -32,11 +32,16 @@ def css_hex(argb: str) -> str:
 BRAND = css_hex(brand.BRAND)
 BRAND_DEEP = css_hex(brand.BRAND_DEEP)
 
-# Matches the workbook's own red text (wtr.report.brand._RED_FONT), so a
-# below-threshold average flagged in the preview panel (Task 8) reads as the
-# same red the workbook renders it in -- not a second, independently chosen
-# red that could drift from it.
-RED_FLAG = css_hex(brand._RED_FONT.color.rgb)
+# The workbook's red is a pair, not one colour: red_rule() applies a pale
+# pink fill *with* dark red text. A single colour cannot match that -- a
+# cell tinted the text colour as a background would be near-black with
+# unreadable text, the inverse of the workbook. Derived from brand.py's
+# public RED_BG/RED_FG (never the underscore-prefixed _RED_FILL/_RED_FONT,
+# which are free to change without notice), so a below-threshold average
+# flagged in the preview panel (Task 8) reads as the same red the workbook
+# renders it in.
+RED_FLAG_BG = css_hex(brand.RED_BG)
+RED_FLAG_FG = css_hex(brand.RED_FG)
 
 
 def stylesheet() -> str:
@@ -44,8 +49,9 @@ def stylesheet() -> str:
 
     The header uses BRAND/white the same way the workbook's header row does
     (wtr.report.brand.HEADER_FILL/HEADER_FONT); buttons use BRAND_DEEP with a
-    BRAND hover; WARM accents the progress bar; RED_FLAG marks flagged text,
-    matching the preview panel's below-threshold highlight to the workbook.
+    BRAND hover; WARM accents the progress bar; RED_FLAG_BG/RED_FLAG_FG mark
+    flagged text the same pale-pink-fill-with-dark-red-text pair the
+    workbook uses for a below-threshold average.
     """
     return f"""
     QMainWindow, QWidget {{
@@ -94,7 +100,8 @@ def stylesheet() -> str:
     }}
 
     QLabel[flagged="true"] {{
-        color: {RED_FLAG};
+        background-color: {RED_FLAG_BG};
+        color: {RED_FLAG_FG};
         font-weight: bold;
     }}
     """
