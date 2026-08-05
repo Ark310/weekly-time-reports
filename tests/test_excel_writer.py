@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
@@ -285,3 +287,77 @@ def test_export_sheet_keeps_a_column_that_only_a_later_record_carries(tmp_path):
     headers = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1))]
     wb.close()
     assert "OnlyInLastYear" in headers, headers
+
+
+def test_write_is_atomic_so_a_failure_cannot_destroy_the_previous_workbook(tmp_path, monkeypatch):
+    """A half-written workbook where a good one used to be is the worst outcome.
+
+    Simulate a failure partway through writing and assert the existing file is
+    untouched, byte for byte -- and that nothing else was left behind.
+
+    The stub below actually writes bytes to `filename` before raising, the same
+    way a real interrupted openpyxl.save() would leave a partial file. A stub
+    that only raises without touching disk would pass even against the
+    original defect (`workbook.save(target)` directly), because it would never
+    open target at all -- that would make this test worthless for the one
+    property it claims to check.
+    """
+    import openpyxl
+    from wtr.report import excel_writer
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"PREVIOUS GOOD WORKBOOK")
+    original = target.read_bytes()
+
+    report = sample_report()
+
+    def boom(self, filename):        # openpyxl Workbook.save
+        Path(filename).write_bytes(b"CORRUPTED PARTIAL WRITE")
+        raise OSError("disk full")
+    monkeypatch.setattr(openpyxl.Workbook, "save", boom)
+
+    with pytest.raises(OSError):
+        excel_writer.write_workbook(report, target)
+    assert target.read_bytes() == original
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_a_target_locked_by_excel_raises_a_named_actionable_error(tmp_path, monkeypatch):
+    """Windows raises a bare PermissionError when the file is open in Excel.
+    The GUI needs to tell the user what to do about it, and the previous
+    workbook must survive the attempt."""
+    from wtr.report.excel_writer import WorkbookLocked, write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    target.write_bytes(b"open in excel")
+
+    def locked(src, dst):
+        raise PermissionError(13, "being used by another process")
+    monkeypatch.setattr(os, "replace", locked)
+
+    with pytest.raises(WorkbookLocked) as exc:
+        write_workbook(sample_report(), target)
+    assert "Excel" in str(exc.value)
+    assert str(target) in str(exc.value)
+    assert target.read_bytes() == b"open in excel"
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+def test_no_temp_file_is_left_behind_on_success_or_failure(tmp_path, monkeypatch):
+    """A stray .tmp beside the workbook in a synced OneDrive folder is noise the
+    user will ask about -- on the happy path AND when the write blows up
+    partway through. The original brief only exercised the happy path, which
+    would pass with a leaky implementation just as easily as a clean one."""
+    import openpyxl
+    from wtr.report.excel_writer import write_workbook
+
+    target = tmp_path / "wb.xlsx"
+    write_workbook(sample_report(), target)
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+    def boom(self, filename):
+        raise OSError("disk full")
+    monkeypatch.setattr(openpyxl.Workbook, "save", boom)
+    with pytest.raises(OSError):
+        write_workbook(sample_report(), target)
+    assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]

@@ -6,6 +6,8 @@ records, which is precisely the fix for the COUNTIF that never matched "HALF DAY
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -240,24 +242,48 @@ def _write_export_sheet(workbook: Workbook, records: Sequence[Mapping[str, objec
         ws.append([record.get(h) for h in headers])
 
 
+class WorkbookLocked(Exception):
+    """The target workbook could not be replaced because it is open elsewhere."""
+
+
 def write_workbook(
     report: WeeklyReport,
     path: str | Path,
     *,
     raw_records: Iterable[Mapping[str, object]] | None = None,
 ) -> Path:
-    """Write the workbook. Sheet order: General Report, export (if any), Validation."""
+    """Write the workbook. Sheet order: General Report, export (if any), Validation.
+
+    Written to a temp file in the target's own directory and then os.replace()d
+    into place, so a failure partway through (disk full, process killed) leaves
+    the previous workbook untouched instead of a half-written one in its place.
+    A temp file elsewhere (e.g. the system temp dir) would make the replace a
+    cross-filesystem copy, which is not atomic -- it must stay next to target.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    workbook = Workbook()
-    workbook.remove(workbook.active)
-    write_general_report(workbook, report)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".xlsx.tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+        write_general_report(workbook, report)
 
-    records = list(raw_records) if raw_records is not None else []
-    if records:
-        _write_export_sheet(workbook, records)
+        records = list(raw_records) if raw_records is not None else []
+        if records:
+            _write_export_sheet(workbook, records)
 
-    write_validation_sheet(workbook, report)
-    workbook.save(target)
+        write_validation_sheet(workbook, report)
+        workbook.save(tmp_path)
+        try:
+            os.replace(tmp_path, target)
+        except PermissionError as exc:
+            raise WorkbookLocked(
+                f"{target} could not be replaced — it is most likely open in "
+                f"Excel. Close it and try again. The previous workbook is "
+                f"untouched.") from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return target
