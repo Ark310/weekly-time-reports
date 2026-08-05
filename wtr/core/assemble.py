@@ -31,6 +31,12 @@ from wtr.core.model import (
 )
 from wtr.core.normalize import build_alias_map
 
+# The O/P/Q history block is three prior weeks. Declared once: this count was
+# hardcoded in three places (the progress total, the prior_windows call, and the
+# progress label), all of which had to move in lockstep by hand with nothing to
+# catch a miss.
+HISTORY_WINDOW_COUNT = 3
+
 
 def _sunday_hours_deviation(total: float, monday: date) -> Deviation | None:
     """The 'sunday_hours' deviation for hours logged on the Sunday immediately
@@ -190,7 +196,7 @@ def build_report(
     chosen = set(selected) if selected is not None else set(all_names)
     active = [e for e in included if e.username in chosen]
 
-    total_windows = 4  # current week + three history windows
+    total_windows = 1 + HISTORY_WINDOW_COUNT      # the current week plus history
 
     def notify(label: str, done: int) -> None:
         if progress is not None:
@@ -213,13 +219,13 @@ def build_report(
         ))
 
     # --- history: three prior windows through the identical pipeline
-    windows_before = prior_windows(monday, count=3)
+    windows_before = prior_windows(monday, count=HISTORY_WINDOW_COUNT)
     labels = [week_label(w) for w in windows_before]
     chosen_names = [e.username for e in active]
     per_window: list[dict[str, float | None]] = []
     history_deviations: list[Deviation] = []
     for idx, (w, label) in enumerate(zip(windows_before, labels), start=1):
-        notify(f"history window {idx} of 3", idx)
+        notify(f"history window {idx} of {len(windows_before)}", idx)
         averages, devs = _averages_for_window(history_rows, leaves, calendar_entries, w,
                                               alias_map, chosen_names, settings)
         per_window.append(averages)
