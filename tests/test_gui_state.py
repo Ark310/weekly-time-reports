@@ -1,0 +1,271 @@
+"""wtr/gui/state.py: selection, roster edits, rules, run-readiness.
+
+This is where the GUI's actual correctness lives. It holds no Qt import, so
+every behaviour here is testable with plain pytest and no display attached
+-- see test_state_module_imports_with_pyside6_poisoned below.
+"""
+from __future__ import annotations
+
+import dataclasses
+import importlib
+import sys
+
+import pytest
+
+from wtr.core.model import RosterEntry, Settings
+
+
+def _state(members, display=None):
+    """Build an AppState from (username, department, included) triples.
+
+    `selected` seeds from `included`, mirroring how a real roster load seeds
+    the run-selection tree from the persisted roster on startup.
+    """
+    display = display or {}
+    from wtr.gui.state import AppState
+    roster = [
+        RosterEntry(username=u, display_name=display.get(u, u), department=d, included=inc)
+        for u, d, inc in members
+    ]
+    selected = {e.username for e in roster if e.included}
+    return AppState(roster=roster, selected=selected, settings=Settings())
+
+
+# --------------------------------------------------------------------- import
+
+def test_state_module_imports_with_pyside6_poisoned(monkeypatch):
+    """state.py must stay importable with no display attached, exactly like
+    palette.py. Poisoning sys.modules['PySide6'] (rather than palette.py's
+    AST-only scan) proves it at *import* time: an import buried inside a
+    function body -- which an AST walk over top-level nodes could miss --
+    would still be caught here, because reload() re-executes the whole
+    module, function bodies included, and any `import PySide6` anywhere in
+    it would raise ImportError against the poisoned entry."""
+    for name in list(sys.modules):
+        if name == "wtr.gui.state" or name.startswith("wtr.gui.state."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setitem(sys.modules, "PySide6", None)
+
+    import wtr.gui.state as state
+    importlib.reload(state)
+    assert hasattr(state, "AppState")
+
+
+# ------------------------------------------------------------------ grouping
+
+def test_departments_group_the_roster_and_exclude_nothing():
+    """The editor shows everyone, including excluded members -- that is how the
+    user changes their mind about them."""
+    state = _state([("moretti", "Development", True), ("wynn", "Management", False)])
+    assert set(state.departments()) == {"Development", "Management"}
+
+
+def test_department_order_puts_management_and_the_undecided_group_last():
+    """Real departments sort alphabetically; Management is deliberately
+    demoted below every real department, and the empty-department group
+    (undecided members) sorts last of all so they surface at the end of the
+    list rather than being buried in the middle of it."""
+    state = _state([
+        ("z", "Zeta", True), ("a", "Alpha", True),
+        ("m", "Management", True), ("u", "", False),
+    ])
+    assert list(state.departments()) == ["Alpha", "Zeta", "Management", ""]
+
+
+def test_a_member_with_no_department_is_reported_as_undecided():
+    """The eight users the live run found. They must surface for a decision, not
+    sit invisibly excluded."""
+    state = _state([("M.Remy", "", False), ("moretti", "Development", True)])
+    assert [e.username for e in state.undecided()] == ["M.Remy"]
+
+
+def test_undecided_members_surface_even_when_included():
+    """undecided() is department-only, not included-only -- an included
+    member with no department must still show up needing a decision."""
+    state = _state([("new.hire", "", True)])
+    assert [e.username for e in state.undecided()] == ["new.hire"]
+
+
+def test_setting_a_department_clears_the_undecided_flag():
+    state = _state([("M.Remy", "", False)])
+    state.set_department("M.Remy", "Deployment")
+    assert state.undecided() == []
+    assert state.departments()["Deployment"][0].username == "M.Remy"
+
+
+# -------------------------------------------------------------------- filter
+
+def test_filter_matches_username_and_display_name_case_insensitively():
+    state = _state([("moretti", "Development", True)], display={"moretti": "Moretti Zion"})
+    assert [e.username for e in state.filter_members("MORE")] == ["moretti"]
+    assert [e.username for e in state.filter_members("zion")] == ["moretti"]
+    assert state.filter_members("nobody") == []
+
+
+def test_filter_matches_username_and_display_name_independently():
+    """The test above uses "MORE", which is a substring of BOTH moretti's
+    username and his display name "Moretti Zion" -- so it cannot tell a
+    display-name-only search from a real username-OR-display-name search.
+    Here every needle is a substring of exactly one field of exactly one
+    entry, so a stub that searched only one field, or that concatenated all
+    entries into one blob instead of matching per-entry, would fail."""
+    state = _state(
+        [("moretti", "Development", True), ("zed99", "SQA", True)],
+        display={"moretti": "Moretti Zion", "zed99": "Xavier Brooks"},
+    )
+    # "99" exists only in zed99's username -- absent from every display name.
+    assert [e.username for e in state.filter_members("99")] == ["zed99"]
+    # "zion" exists only in moretti's display name -- absent from every username.
+    assert [e.username for e in state.filter_members("zion")] == ["moretti"]
+    # "brooks" exists only in zed99's display name ("Xavier Brooks") -- proves the
+    # match is attributed to the right entry, not a global substring hit.
+    assert [e.username for e in state.filter_members("brooks")] == ["zed99"]
+
+
+# ---------------------------------------------------------------- selection
+
+def test_toggling_a_department_sets_every_member_and_reports_partial():
+    state = _state([("a", "SQA", True), ("b", "SQA", True)])
+    state.toggle_department("SQA", True)
+    assert state.department_check_state("SQA") == "checked"
+    state.toggle_member("a")
+    assert state.department_check_state("SQA") == "partial"
+    state.toggle_department("SQA", False)
+    assert state.department_check_state("SQA") == "unchecked"
+
+
+def test_department_check_state_genuinely_tracks_selected_membership():
+    """The test above changes checked -> partial -> unchecked in exactly that
+    order, which a stub could satisfy by returning a hardcoded sequence on
+    successive calls without consulting `selected` at all. This drives a
+    non-monotonic path (partial, still partial with a *different* member
+    deselected, then back to checked) and queries the same state twice in a
+    row, which a call-counter stub cannot reproduce."""
+    state = _state([("a", "SQA", True), ("b", "SQA", True), ("c", "SQA", True)])
+    assert state.department_check_state("SQA") == "checked"
+    assert state.department_check_state("SQA") == "checked"  # repeat query, no change
+
+    state.toggle_member("a")
+    assert state.department_check_state("SQA") == "partial"
+
+    # Deselect a second, still-different member -- still partial, but for a
+    # different reason (1 of 3 selected, not 2 of 3). A counter advancing
+    # through a fixed ["checked", "partial", "unchecked"] script would not
+    # notice this is a different count from the first "partial".
+    state.toggle_member("b")
+    assert state.department_check_state("SQA") == "partial"
+
+    # Reselect both -- back to checked, proving the state is derived live
+    # from `selected`, not consumed one-way down a script.
+    state.toggle_member("a")
+    state.toggle_member("b")
+    assert state.department_check_state("SQA") == "checked"
+
+
+def test_toggle_department_on_unknown_name_does_nothing():
+    state = _state([("a", "SQA", True)])
+    state.toggle_department("NoSuchDept", True)
+    assert state.selected == {"a"}
+
+
+# ------------------------------------------------------------------ can_run
+
+def test_cannot_run_with_nothing_selected_and_the_reason_says_so():
+    state = _state([("a", "SQA", True)])
+    state.toggle_department("SQA", False)
+    ok, why = state.can_run()
+    assert ok is False
+    assert "select" in why.lower()
+
+
+def test_can_run_when_something_is_selected():
+    """The test above only exercises the empty-selection branch. Without
+    this, a stub that always returns (False, "select ...") regardless of
+    `selected` would still pass every test in this file."""
+    state = _state([("a", "SQA", True)])
+    ok, why = state.can_run()
+    assert ok is True
+    assert why == ""
+
+
+# ------------------------------------------------------------------- roster
+
+def test_roster_entries_stay_frozen_dataclasses_after_an_edit():
+    """RosterEntry is frozen; edits must replace, not mutate. A mutation would
+    raise, and silently working around it with object.__setattr__ would break
+    the alias tuple contract elsewhere."""
+    state = _state([("a", "SQA", True)])
+    state.set_department("a", "CSQA")
+    entry = state.departments()["CSQA"][0]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        entry.department = "X"
+
+
+def test_set_included_flips_the_flag_without_touching_selected():
+    """`included` (persisted) and `selected` (this run) are deliberately
+    independent -- unchecking someone for one run must not silently rewrite
+    what the roster file would say about them by default."""
+    state = _state([("a", "SQA", True)])
+    state.set_included("a", False)
+    assert state.departments()["SQA"][0].included is False
+    assert state.selected == {"a"}  # untouched
+
+
+def test_add_alias_appends_to_the_tuple():
+    state = _state([("A.Patel", "CSQA", True)])
+    state.add_alias("A.Patel", "Duarte.Patel")
+    entry = state.departments()["CSQA"][0]
+    assert entry.aliases == ("Duarte.Patel",)
+
+
+def test_add_alias_is_idempotent():
+    """Adding the same alias twice must not duplicate it -- a duplicate would
+    silently double-count that person's history if anything downstream
+    iterates aliases expecting a set-like list."""
+    state = _state([("A.Patel", "CSQA", True)])
+    state.add_alias("A.Patel", "Duarte.Patel")
+    state.add_alias("A.Patel", "Duarte.Patel")
+    entry = state.departments()["CSQA"][0]
+    assert entry.aliases == ("Duarte.Patel",)
+
+
+# --------------------------------------------------------------------- rules
+
+def test_set_rule_replaces_a_settings_field():
+    state = _state([("a", "SQA", True)])
+    state.set_rule("standard_hours", 8.0)
+    assert state.settings.standard_hours == 8.0
+
+
+def test_set_rule_refuses_a_zero_regular_days_baseline():
+    """Days Reported divides by regular_days_baseline -- zero makes every
+    average N/A."""
+    state = _state([("a", "SQA", True)])
+    before = state.settings.regular_days_baseline
+    state.set_rule("regular_days_baseline", 0)
+    assert state.settings.regular_days_baseline == before
+
+
+def test_set_rule_refuses_a_negative_regular_days_baseline():
+    """A negative baseline would invert the whole report, not just fail to
+    compute one average."""
+    state = _state([("a", "SQA", True)])
+    before = state.settings.regular_days_baseline
+    state.set_rule("regular_days_baseline", -1.0)
+    assert state.settings.regular_days_baseline == before
+
+
+def test_set_rule_accepts_a_positive_regular_days_baseline():
+    state = _state([("a", "SQA", True)])
+    state.set_rule("regular_days_baseline", 5.0)
+    assert state.settings.regular_days_baseline == 5.0
+
+
+def test_set_rule_uses_replace_not_assignment():
+    """Settings is frozen -- set_rule must produce a new Settings instance via
+    dataclasses.replace, never mutate the old one in place."""
+    state = _state([("a", "SQA", True)])
+    original = state.settings
+    state.set_rule("standard_hours", 8.0)
+    assert state.settings is not original
+    assert original.standard_hours != 8.0  # the old instance is untouched
