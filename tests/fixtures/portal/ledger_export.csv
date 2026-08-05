@@ -1,0 +1,5 @@
+Client,SupportId,TfsId,UserName,SupportDesc,TimeDesc,SupportCategory,TimeTask,DURATION,BILLABLE,DONOT_BILL,ID,TASK_DATE,AssignedTo,CSQAOwner,CategoryBillable
+ClientA,71682,,dallas.brooks,Cloud migration work,Migration,SaaS Cloud Management,Migration,5.48,NO,False,486117,2026-01-26T00:00:00,dallas.brooks,reviewer-a,False
+ClientB,56685,,yardley,Payment flow issue,Coding,Bug,Coding,4.5,NO,False,487017,2026-01-27T00:00:00,yardley,reviewer-b,False
+Contoso,68061,,tremont,Internal training,Training,Task,Training,null,NO,False,486115,2026-02-03T00:00:00,tremont,null,False
+ClientC,68157,13930,xavier,Integration scripts,Coding,Config Script,Coding,4.5,YES,False,487018,2026-01-31T00:00:00,xavier,reviewer-b,False

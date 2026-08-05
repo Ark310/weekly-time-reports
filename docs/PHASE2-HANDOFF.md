@@ -27,7 +27,7 @@ by hand. That is Phase 2's job.
 | 2 | Department divisors hardcoded (`/6`, `/17`, `/14`) | yes — `T=COUNT(...)`, `N=M/T` | **yes** — formula audit + rollup check |
 | 3 | `SUM(M25:M40)` covers 16 of 17 member rows | yes — ranges derived from emitted rows | **yes** — found in 4 of 5 weeks |
 | 4 | Leave markers overwrote logged hours | yes — number kept, marker to a cell note | partially (unit-tested) |
-| 5 | `Days Reported` left at `−0.14` | yes — `max(...,0)` in the model **and** `=MAX(I-J,0)` in the sheet | no — the offline replay passes `leaves=[]`, so it never constructs a fully-absent member |
+| 5 | `Days Reported` left at `−0.14` | yes — `max(...,0)` in the model **and** `=MAX(I-J,0)` in the sheet | **YES, as of 2026-08-04** — `m.joss` fully absent on real July data: `I=4.86`, `J=5.0`, emitted `K='=MAX(I21-J21,0)'` → `0.0`, `M='N/A'`. See `docs/first-real-run-2026-08-04.md`. The offline replay still cannot exercise it (it passes `leaves=[]`); real leave data was required. |
 
 **Quantified harm found in your published sheets** (from `scripts/replay_samples.py`):
 

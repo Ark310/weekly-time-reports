@@ -214,9 +214,27 @@ def _dept_rows(member_ranges: Sequence[tuple[int, int]]) -> str:
     return ",".join(f"T{first - 1}" for first, _ in member_ranges)
 
 
+def _union_headers(records: Sequence[Mapping[str, object]]) -> list[str]:
+    """Every key across ALL records, first-seen order.
+
+    Taking headers from records[0] alone silently dropped any column present
+    only in a later record. fetch_ledger concatenates the YTD and Last Year
+    exports in January, and observed exports have had 14, 16 and 18 columns
+    with differing extras -- so a column unique to the Last Year file would
+    vanish from the audit sheet while the computed numbers stayed correct
+    (those are parsed per file, by name). The audit trail is the point of
+    this sheet, so it must not be the lossy part.
+    """
+    seen: dict[str, None] = {}
+    for record in records:
+        for key in record:
+            seen.setdefault(key, None)
+    return list(seen)
+
+
 def _write_export_sheet(workbook: Workbook, records: Sequence[Mapping[str, object]]) -> None:
     ws = workbook.create_sheet("export")
-    headers = list(records[0].keys())
+    headers = list(_union_headers(records))
     ws.append(headers)
     for record in records:
         ws.append([record.get(h) for h in headers])

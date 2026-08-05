@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 import sys
+import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -25,9 +27,10 @@ from openpyxl import load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from wtr.core.metrics import build_report                      # noqa: E402
+from wtr.core.assemble import build_report                     # noqa: E402
 from wtr.core.model import DeptRow, MemberRow, RosterEntry, Settings  # noqa: E402
 from wtr.core.normalize import rows_from_dicts                 # noqa: E402
+from wtr.report.excel_writer import NA, write_workbook         # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_ROOT = ROOT / "Sample Output"
@@ -156,6 +159,81 @@ def read_general_report(path: Path, sheet: str) -> dict[str, dict[str, float | s
     return out
 
 
+def _eval_simple_formula(text: str, row_values: Mapping[str, float]) -> float | None:
+    """Evaluate the three formula shapes this writer emits for K and M.
+
+    openpyxl does not compute formulas, so a workbook we just wrote has formula
+    strings where Excel would show numbers. Rather than shell out to Excel, we
+    evaluate the exact shapes the writer produces — anything else returns None
+    so an unexpected formula is visible rather than silently mis-evaluated.
+
+    Evaluating M matters less for its arithmetic than for its CELL REFERENCES:
+    M is H/K and we already compare H and K, so the number is near-redundant,
+    but a writer that emitted `=H29/I29` would diverge here and be caught. A
+    raw unevaluated formula string catches nothing and, worse, reports a
+    mismatch for every member with a numeric average — 115 spurious diffs on
+    the Jan 25-31 sample, burying the one signal this function exists for.
+    """
+    t = (text or "").replace(" ", "")
+    if re.fullmatch(r"=MAX\(I(\d+)-J(\d+),0\)", t):
+        return max(row_values["I"] - row_values["J"], 0.0)
+    if re.fullmatch(r"=I(\d+)-J(\d+)", t):
+        return row_values["I"] - row_values["J"]
+    if re.fullmatch(r"=H(\d+)/K(\d+)", t):
+        k = row_values.get("K", 0.0)
+        return row_values["H"] / k if k else None      # K==0 renders as NA, not 0/0
+    return None
+
+
+def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None]]:
+    """Read a workbook THIS ENGINE WROTE and return per-member H/I/J/K/M.
+
+    Deliberately reads emitted cells rather than the WeeklyReport dataclasses,
+    so a renderer defect is visible to the replay. Phase 1's Critical — the
+    model flooring Days Reported while the sheet emitted an unfloored =I-J —
+    was invisible to a model-based comparison.
+    """
+    wb = load_workbook(path, data_only=False)
+    ws = wb["General Report"]
+    # Skip department and Grand Total rows STRUCTURALLY, reusing the same helper
+    # read_general_report uses on the legacy sheets — they carry an N and/or T
+    # formula. Do not introduce a hardcoded department-label set: department names
+    # come from the roster and would drift out of sync.
+    skip_rows = set(_formula_rows(ws))
+    out: dict[str, dict[str, float | str | None]] = {}
+    for r in range(3, ws.max_row + 1):
+        name = ws.cell(row=r, column=1).value
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if r in skip_rows or ws.cell(row=r, column=9).value is None:
+            continue          # department or Grand Total row: no Regular Days cell
+        h = ws.cell(row=r, column=8).value
+        row_values = {"H": float(h or 0.0),
+                      "I": float(ws.cell(row=r, column=9).value or 0.0),
+                      "J": float(ws.cell(row=r, column=10).value or 0.0)}
+        k_cell = ws.cell(row=r, column=11).value
+        k = _eval_simple_formula(str(k_cell), row_values) if isinstance(k_cell, str) \
+            else k_cell
+        # M's formula references K, so K must be evaluated before M.
+        row_values["K"] = float(k) if isinstance(k, (int, float)) else 0.0
+        m_cell = ws.cell(row=r, column=13).value
+        if m_cell == NA:
+            m = NA
+        elif isinstance(m_cell, str):
+            m = _eval_simple_formula(m_cell, row_values)
+        else:
+            m = m_cell
+        out[name.strip()] = {
+            "H": h,
+            "I": row_values["I"],
+            "J": row_values["J"],
+            "K": k,
+            "M": m,
+        }
+    wb.close()
+    return out
+
+
 def audit_department_formulas(path: Path, sheet: str) -> list[str]:
     """Structural audit of a sample's own department subtotal rows — defects 2
     and 3, fully determined by the sheet's own formula text and row layout,
@@ -277,26 +355,47 @@ def audit_department_rollup(path: Path, sheet: str) -> list[str]:
     return findings
 
 
-def compare(
+def _diff_entries(
     expected: dict[str, dict[str, float | str | None]],
     actual: dict[str, dict[str, float | str | None]],
-) -> list[str]:
-    """Return one human-readable line per difference."""
-    diffs: list[str] = []
+) -> list[tuple[str, str | None, str]]:
+    """(name, key, line) for every difference; key is None for a member present
+    on only one side.
+
+    Factored out of compare() so replay() can tell a GENUINE renderer defect
+    apart from a mere formatting difference. produced[...]["M"] is rounded to 4
+    places but rendered_member_values(...) returns the formula's raw float, so
+    the same underlying mismatch (both sides disagree with the sheet) renders
+    as two different strings — comparing compare()'s line TEXT between the
+    model and rendered runs would flag that as a false "renderer-only" diff.
+    Comparing (name, key) pairs instead — using this same tolerance rule on
+    both sides — cancels that out and leaves only real disagreements.
+    """
+    entries: list[tuple[str, str | None, str]] = []
     for name in sorted(set(expected) - set(actual), key=str.lower):
-        diffs.append(f"{name}: on the sample sheet but not produced by the engine")
+        entries.append(
+            (name, None, f"{name}: on the sample sheet but not produced by the engine"))
     for name in sorted(set(actual) - set(expected), key=str.lower):
-        diffs.append(f"{name}: produced by the engine but not on the sample sheet")
+        entries.append(
+            (name, None, f"{name}: produced by the engine but not on the sample sheet"))
 
     for name in sorted(set(expected) & set(actual), key=str.lower):
         for key in sorted(expected[name]):
             want, got = expected[name][key], actual[name].get(key)
             if isinstance(want, (int, float)) and isinstance(got, (int, float)):
                 if abs(float(want) - float(got)) > TOLERANCE:
-                    diffs.append(f"{name} {key}: sheet={want!r} engine={got!r}")
+                    entries.append((name, key, f"{name} {key}: sheet={want!r} engine={got!r}"))
             elif want != got:
-                diffs.append(f"{name} {key}: sheet={want!r} engine={got!r}")
-    return diffs
+                entries.append((name, key, f"{name} {key}: sheet={want!r} engine={got!r}"))
+    return entries
+
+
+def compare(
+    expected: dict[str, dict[str, float | str | None]],
+    actual: dict[str, dict[str, float | str | None]],
+) -> list[str]:
+    """Return one human-readable line per difference."""
+    return [line for _, _, line in _diff_entries(expected, actual)]
 
 
 def _roster_from_records(records: list[dict[str, object]]) -> list[RosterEntry]:
@@ -333,6 +432,23 @@ def replay(sample: SampleWeek) -> list[str]:
     }
     expected = read_general_report(sample.workbook, sample.sheet)
     lines = compare(expected, produced)
+
+    # Also compare what the WORKBOOK ITSELF renders against the model directly:
+    # "does the sheet the user opens agree with the model?" A model comparison
+    # against the sample sheet alone cannot see a renderer defect — that is
+    # exactly how the unfloored =I-J shipped: the model floored Days Reported at
+    # zero while Excel recomputed -0.14 from the emitted formula, and nothing was
+    # reading the cell. Comparing produced against expected instead of against
+    # rendered would also suppress a renderer bug on any (name, key) where the
+    # model already disagrees with the legacy sheet — every documented legacy
+    # defect (stale divisors, HALF DAYS overrides, the floor itself) — so the
+    # two must be compared to each other, not each separately to the sheet.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        rendered_path = write_workbook(report, Path(tmp_dir) / "rendered.xlsx")
+        rendered = rendered_member_values(rendered_path)
+    lines.extend(f"[renderer] {line}"
+                 for _, _, line in _diff_entries(produced, rendered))
+
     if devs:
         lines.extend(f"note: {d.kind} {d.subject} — {d.detail}" for d in devs)
     return lines

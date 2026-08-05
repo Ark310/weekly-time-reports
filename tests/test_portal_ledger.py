@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from wtr.portal.ledger import (
+    REPORT_LAST_YEAR, REPORT_YTD, needs_last_year, parse_ledger_csv,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "portal" / "ledger_export.csv"
+
+
+def test_parse_reads_the_real_export_header_by_name():
+    rows, devs = parse_ledger_csv(FIXTURE)
+    users = sorted(r.user for r in rows)
+    assert users == ["dallas.brooks", "tremont", "xavier", "yardley"]
+
+
+def test_parse_converts_the_iso_task_date():
+    rows, _ = parse_ledger_csv(FIXTURE)
+    dallas = next(r for r in rows if r.user == "dallas.brooks")
+    assert dallas.day == date(2026, 1, 26)
+    assert dallas.duration == pytest.approx(5.48)
+
+
+def test_a_literal_null_duration_is_flagged_and_counted_as_zero():
+    """The February export really does contain the string 'null' in DURATION.
+    It must be visible, not silently become a zero."""
+    rows, devs = parse_ledger_csv(FIXTURE)
+    tremont = next(r for r in rows if r.user == "tremont")
+    assert tremont.duration == pytest.approx(0.0)
+    assert any(d.kind == "bad_duration" and "tremont" in d.subject for d in devs)
+
+
+def test_parse_returns_the_raw_records_for_the_export_sheet():
+    """The workbook keeps the raw rows for traceability, so the parser must
+    surface them, not just the typed LedgerRows."""
+    from wtr.portal.ledger import read_raw_records
+    records = read_raw_records(FIXTURE)
+    assert len(records) == 4
+    assert records[0]["UserName"] == "dallas.brooks"
+    assert "DURATION" in records[0]
+
+
+def test_columns_are_read_by_name_so_a_reordered_export_still_parses(tmp_path):
+    """The only guard that read_raw_records has not grown a positional read.
+
+    csv.DictReader already keys by header name, but real exports have shown
+    14, 16 and 18 columns with different extra fields (Department, Team_Lead,
+    Column1), so this pins the behaviour with a header order that differs
+    from the canonical export. UserName, TASK_DATE and DURATION are moved to
+    different positions than the canonical header AND given values that are
+    exactly what a canonical-order positional read would put in Client,
+    SupportCategory and TASK_DATE respectively -- so a regression to reading
+    by position produces a bad_task_date deviation and drops the row instead
+    of accidentally passing. Verified live: temporarily rewriting
+    read_raw_records to zip a hardcoded canonical header against csv.reader
+    rows made this test fail (0 rows, one bad_task_date deviation) before the
+    change was reverted.
+    """
+    header = ("UserName,TASK_DATE,DURATION,Client,SupportId,TfsId,SupportDesc,"
+              "TimeDesc,SupportCategory,TimeTask,BILLABLE,DONOT_BILL,ID,"
+              "AssignedTo,CSQAOwner,CategoryBillable")
+    row = ("xavier,2026-01-31T00:00:00,4.5,Woodgrove Bank,68157,13930,Payment gateway config,"
+           "Coding,Config Script,Coding,YES,False,487018,xavier,fenwick,False")
+    path = tmp_path / "reordered.csv"
+    path.write_text(header + "\n" + row + "\n", encoding="utf-8-sig")
+
+    rows, devs = parse_ledger_csv(path)
+    assert devs == []
+    assert len(rows) == 1
+    assert rows[0].user == "xavier"
+    assert rows[0].day == date(2026, 1, 31)
+    assert rows[0].duration == pytest.approx(4.5)
+
+
+def test_needs_last_year_compares_against_the_year_the_run_happens_in():
+    """The reference year is today's, not the target week's.
+
+    "YTD" is year-to-date as the PORTAL sees it, so the YTD export holds only
+    rows from the calendar year the run happens in. Comparing the target week
+    against its own year can never be true for a past year, which is how an
+    all-zero report with zero deviations was produced.
+    """
+    # Same-year runs: only January needs Last Year stitched in.
+    assert needs_last_year(date(2026, 1, 26), date(2026, 2, 4)) is False
+    assert needs_last_year(date(2026, 1, 12), date(2026, 2, 4)) is True
+    assert needs_last_year(date(2026, 1, 5), date(2026, 2, 4)) is True
+    assert needs_last_year(date(2026, 7, 6), date(2026, 8, 4)) is False
+
+
+def test_needs_last_year_is_true_for_any_target_week_in_a_previous_year():
+    """A past --week is the case the original check could never detect.
+
+    `--week 2025-11-10` run in 2026 pulled ONLY the 2026 YTD report, which holds
+    no 2025 rows. The export is non-empty so the empty-export guard never fired,
+    and every member came out at H=0.00 with the escalation column lit and no
+    deviation printed.
+    """
+    assert needs_last_year(date(2025, 11, 10), date(2026, 8, 4)) is True
+    assert needs_last_year(date(2025, 6, 2), date(2026, 8, 4)) is True
+
+
+def test_needs_last_year_is_true_for_a_december_week_run_in_january():
+    """The DEFAULT path every January, which makes this the likeliest failure.
+
+    A run on 2027-01-06 defaults to the last complete week, 2026-12-28. Both
+    that window and all three priors are 2026, so nothing is `< 2026` and the
+    original check returned False -- while the 2027 YTD report contains only
+    Jan 1-2. Every December hour vanished.
+    """
+    assert needs_last_year(date(2026, 12, 28), date(2027, 1, 6)) is True
+    assert needs_last_year(date(2026, 12, 28), date(2027, 1, 8)) is True
+
+
+def test_needs_last_year_counts_the_current_window_not_only_the_priors():
+    """A target week wholly in a previous year must be caught by the CURRENT
+    window even if it had no priors to consider."""
+    assert needs_last_year(date(2025, 12, 29), date(2026, 1, 5)) is True
+
+
+def test_the_two_report_names_are_the_ones_recon_recorded():
+    assert REPORT_YTD == "Time Ledger Review (YTD)"
+    assert REPORT_LAST_YEAR == "Time Ledger Review (Last Year)"

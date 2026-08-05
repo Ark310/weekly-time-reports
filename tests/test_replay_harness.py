@@ -4,6 +4,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook, load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -205,3 +206,59 @@ def test_rollup_skips_the_grand_total_row(tmp_path):
         {"row": 6, "A": "Grand Total", "M": "=AVERAGE(M4:M5)"},
     ])
     assert audit_department_rollup(path, "General Report") == []
+
+
+# ------------------------------------------------------- rendered_member_values
+
+def test_rendered_values_come_from_the_workbook_not_the_model(tmp_path):
+    """The comparison must read emitted cells, so a renderer defect is visible.
+
+    A fully-absent member has days_reported floored to 0.0 in the model. The
+    sheet writes K as a formula, so this asserts against the formula's own
+    arithmetic rather than the model's field — which is the gap that let the
+    unfloored =I-J defect ship.
+    """
+    from datetime import date, timedelta
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LeaveRecord, LedgerRow, RosterEntry, Settings
+    from wtr.report.excel_writer import NA, write_workbook
+    from scripts.replay_samples import rendered_member_values
+
+    monday = date(2026, 1, 26)
+    roster = [RosterEntry("slena", "Tessa Lena", "SQA"),
+              RosterEntry("tremont", "Tremont Eastwood", "SQA")]
+    leaves = [LeaveRecord("slena", "Leave", monday, monday + timedelta(days=4))]
+    report = build_report(
+        ledger_rows=[LedgerRow("tremont", monday, 7.0)], leaves=leaves,
+        calendar_entries=[], roster=roster, monday=monday, settings=Settings())
+    out = write_workbook(report, tmp_path / "rendered.xlsx")
+
+    values = rendered_member_values(out)
+    assert "slena" in values
+    # K is emitted as =MAX(I-J,0); evaluate it from the sheet's own I and J.
+    assert values["slena"]["K"] >= 0.0
+    assert values["slena"]["M"] == NA
+
+
+def test_m_is_evaluated_so_a_wrong_cell_reference_is_caught():
+    """M is H/K. The number is near-redundant with H and K, which are compared
+    directly — the point is that a writer emitting =H29/I29 instead of =H29/K29
+    diverges here. An unevaluated formula string catches neither."""
+    from scripts.replay_samples import _eval_simple_formula
+    row = {"H": 35.0, "I": 4.86, "J": 0.0, "K": 5.0}
+    assert _eval_simple_formula("=H4/K4", row) == pytest.approx(7.0)
+    # The wrong reference evaluates to something else, so the diff surfaces it.
+    assert _eval_simple_formula("=H4/I4", row) is None
+
+
+def test_an_unrecognised_formula_returns_none_rather_than_a_wrong_number():
+    """Silent mis-evaluation is worse than a visible gap."""
+    from scripts.replay_samples import _eval_simple_formula
+    row = {"H": 35.0, "I": 4.86, "J": 0.0, "K": 5.0}
+    assert _eval_simple_formula("=SUM(M4:M9)", row) is None
+    assert _eval_simple_formula("", row) is None
+
+
+def test_m_evaluation_does_not_divide_by_zero_when_k_is_zero():
+    from scripts.replay_samples import _eval_simple_formula
+    assert _eval_simple_formula("=H4/K4", {"H": 0.0, "I": 0.0, "J": 4.86, "K": 0.0}) is None
