@@ -91,10 +91,19 @@ def read_all_rows(page: Any, *, key_header: str, pager: PagerSelectors,
                   adapter: str = "playwright") -> tuple[list[str], list[list[str]]]:
     """Return (headers, all rows) across every page of one table.
 
-    Raises KeyError if `key_header` is not a column, and RuntimeError if
-    `max_pages` is exhausted while the pager still reports more pages --
-    returning a partial harvest silently would look exactly like a complete
-    one, which is the failure this module exists to prevent.
+    Raises KeyError if `key_header` is not a column, and RuntimeError if the
+    pager button is absent, if `max_pages` is exhausted while the pager still
+    reports more pages, or if a FULL page stalls -- returning a partial harvest
+    silently would look exactly like a complete one, which is the failure this
+    module exists to prevent.
+
+    Residual, stated rather than hidden: the stalled-page check distinguishes a
+    slow re-render from a genuine last page by whether the page just left was
+    full. A portal that left Next *enabled* on a final page whose row count
+    happened to be an exact multiple of `rows_per_page` would therefore raise
+    when it should not. That is a FALSE ALARM, not silent data loss, which is
+    the direction this module errs in deliberately -- and the observed portal
+    disables First/Previous/Next correctly, so it does manage that state.
     """
     view = page if adapter == "fake" else _PlaywrightAdapter(page, pager)
 
