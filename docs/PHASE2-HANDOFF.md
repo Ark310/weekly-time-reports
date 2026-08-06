@@ -142,3 +142,38 @@ Kept because each was wrong in a way that would recur:
 **One spec correction outstanding:** §6's formula table still shows `K` as `=I4-J4`, which
 contradicted §5's `max(I − J, 0)` and caused the Critical. The code is now correct; the table
 should be updated to `=MAX(I4-J4,0)`.
+
+---
+
+## Phase 3: the exe build is blocked by Windows Defender
+
+`wtr.spec` is complete and correct — PyInstaller's **Analysis stage succeeds fully**,
+resolving every hidden import that matters (`keyring.backends.Windows`,
+`win32ctypes.core`, all of `playwright`, all of `openpyxl`), and it builds the PYZ
+and PKG. Only the final `EXE` step fails:
+
+```
+win32ctypes.pywin32.pywintypes.error: (225, 'BeginUpdateResourceW',
+  'Operation did not complete successfully because the file contains a virus
+   or potentially unwanted software.')
+```
+
+Windows Defender blocks `BeginUpdateResource` on the freshly built binary — a
+well-known false positive on PyInstaller's bootloader stub, not anything specific
+to this project. Confirmed it is not a OneDrive interaction: the same failure
+occurs building to `%LOCALAPPDATA%\Temp`. Confirmed it is not the icon: it also
+fails with `icon=None`, because PyInstaller embeds a manifest through the same API.
+
+The 270 KB exe left behind by a failed run is **the bootloader alone with no
+payload appended** — it is not a working build and should be deleted, not tested.
+
+**To finish it**, one of:
+
+1. **Add a Defender exclusion** for the build and dist directories (needs admin).
+   This is a security-posture change on the developer's machine, so it is the
+   owner's decision to make, not something to do silently in a build script.
+2. **Build on a machine or CI runner without that policy.**
+3. **Ship from source** — `python -m wtr.gui` works today and needs no packaging.
+
+Nothing else in Phase 3 depends on this. The GUI, the icon, and the spec are all
+done; only the final link step is externally blocked.
