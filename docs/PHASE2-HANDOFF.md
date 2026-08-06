@@ -145,7 +145,31 @@ should be updated to `=MAX(I4-J4,0)`.
 
 ---
 
-## Phase 3: the exe build is blocked by Windows Defender
+## Phase 3: the exe build — RESOLVED 2026-08-06
+
+**The exe now builds and runs.** Defender exclusions were added (with the owner's
+explicit approval, via an elevated prompt) for:
+
+```
+<project>uild
+<project>\dist
+```
+
+`python -m PyInstaller wtr.spec --noconfirm` then completes: icon copied, manifest
+embedded, PKG appended. Result is **113 MB**, and the Qt exclusions in the spec are
+doing their job — a WebEngine-inclusive bundle would exceed 250 MB.
+
+**Smoke test performed.** Note that PyInstaller onefile spawns a child: the parent
+bootloader shows ~7 MB and *no* window title, so inspecting the parent alone looks
+like a failure. The child renders `Contoso — Weekly Time Ledger` at ~140 MB working
+set. Check `Get-Process` for the child before concluding a frozen build is broken.
+
+The bundle was verified to contain the dependencies that fail *only* when frozen:
+`keyring.backends.Windows`, `win32ctypes`, `playwright`, `openpyxl.writer`, and both
+`assets/` files.
+
+### Original diagnosis, kept because the failure mode will recur
+
 
 `wtr.spec` is complete and correct — PyInstaller's **Analysis stage succeeds fully**,
 resolving every hidden import that matters (`keyring.backends.Windows`,
