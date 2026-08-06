@@ -52,7 +52,11 @@ def _close_widgets_after_each_test():
     app = QApplication.instance()
     if app is None:
         return
+    # close() only -- deliberately NOT deleteLater(). deleteLater schedules the
+    # C++ object for deletion while the Python wrapper is still referenced by the
+    # test's local variable, and the later collection of that wrapper double-frees
+    # and segfaults the interpreter on exit. Letting Qt's parent-child ownership
+    # and Python's refcounting agree avoids it.
     for widget in list(app.topLevelWidgets()):
         widget.close()
-        widget.deleteLater()
     app.processEvents()

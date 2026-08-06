@@ -1,0 +1,280 @@
+"""The single Contoso-branded window that assembles everything.
+
+Two errors must never escape as a traceback, because both are ordinary rather
+than exotic:
+
+* `RosterFileUnreadable` on startup — the roster holds hand-curated departments,
+  exclusions and aliases, and continuing would overwrite it on the next save.
+* `WorkbookLocked` on Save — the target is open in Excel, or the OneDrive folder
+  is mid-sync. Its message is already actionable, so it is shown as-is and Save
+  stays enabled so the user can close Excel and press it again.
+
+Save is disabled until a report exists: saving beforehand would write an empty
+workbook over last week's good one.
+"""
+from __future__ import annotations
+
+import traceback
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QDate, Qt, QThread
+from PySide6.QtGui import QAction, QPixmap
+from PySide6.QtWidgets import (
+    QDateEdit, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget,
+    QVBoxLayout, QWidget,
+)
+
+from wtr.cli import output_path, resolve_monday
+from wtr.core.calendar import prior_windows, week_label, week_window
+from wtr.gui import assets, palette
+from wtr.gui.preview import PreviewPane
+from wtr.gui.roster_editor import RosterEditor
+from wtr.gui.rules_panel import RulesPanel
+from wtr.gui.selection_tree import SelectionTree
+from wtr.gui.state import AppState
+from wtr.gui.worker import PortalWorker, RunRequest
+from wtr.report.excel_writer import WorkbookLocked
+from wtr.store.config import load as load_config
+from wtr.store.roster import RosterFileUnreadable
+
+HEADER_TEXT = "Contoso — Weekly Time Ledger"
+LOGO_HEIGHT = 34            # the supplied logo is 298x70; scale by height
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(HEADER_TEXT)
+        self.setStyleSheet(palette.stylesheet())
+
+        self._result = None
+        self._thread: QThread | None = None
+        self._worker: PortalWorker | None = None
+        self._config = load_config()
+        self._roster_error: str | None = None
+
+        try:
+            self.state = AppState.load()
+        except RosterFileUnreadable as exc:
+            # Loud, but not a traceback. Continuing would overwrite the file on
+            # the next save, so start from the seed and refuse to save until the
+            # user has dealt with it.
+            self._roster_error = str(exc)
+            self.state = AppState(roster=[], selected=set(),
+                                  settings=AppState._load_settings())
+
+        self._build_ui()
+        self.set_week(resolve_monday(None, date.today()))
+        if self._roster_error:
+            self._log(f"Roster file unreadable: {self._roster_error}")
+            QMessageBox.warning(self, "Roster file unreadable", self._roster_error)
+
+    # --------------------------------------------------------------------- UI
+
+    def _build_ui(self) -> None:
+        self.logo = QLabel()
+        logo_file = assets.logo_path()
+        if logo_file is not None:
+            pixmap = QPixmap(str(logo_file)).scaledToHeight(
+                LOGO_HEIGHT, Qt.TransformationMode.SmoothTransformation)
+            self.logo.setPixmap(pixmap)
+        self.title = QLabel(HEADER_TEXT)
+        self.title.setObjectName("headerTitle")
+
+        header = QWidget()
+        header.setObjectName("header")
+        header_layout = QHBoxLayout(header)
+        header_layout.addWidget(self.logo)
+        header_layout.addWidget(self.title)
+        header_layout.addStretch(1)
+
+        self.week_edit = QDateEdit()
+        self.week_edit.setCalendarPopup(True)
+        self.week_edit.dateChanged.connect(self._on_week_changed)
+        self.last_week_button = QPushButton("Last complete week")
+        self.last_week_button.clicked.connect(
+            lambda: self.set_week(resolve_monday(None, date.today())))
+        self.window_label = QLabel()
+        self.run_button = QPushButton("Run")
+        self.run_button.clicked.connect(self.start_run)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Week:"))
+        controls.addWidget(self.week_edit)
+        controls.addWidget(self.last_week_button)
+        controls.addWidget(self.window_label, 1)
+        controls.addWidget(self.run_button)
+
+        self.selection_tree = SelectionTree()
+        self.roster_editor = RosterEditor()
+        self.rules_panel = RulesPanel()
+        self.preview = PreviewPane()
+        for pane in (self.selection_tree, self.roster_editor, self.rules_panel):
+            pane.set_state(self.state)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.selection_tree, "People")
+        self.tabs.addTab(self.roster_editor, "Roster")
+        self.tabs.addTab(self.rules_panel, "Rules")
+
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 4)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.addWidget(self.tabs)
+        split.addWidget(left)
+        split.addWidget(self.preview)
+        split.setStretchFactor(1, 2)
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.addWidget(header)
+        layout.addLayout(controls)
+        layout.addWidget(split, 1)
+        layout.addWidget(self.progress)
+        layout.addWidget(self.log)
+        self.setCentralWidget(central)
+
+        self.save_action = QAction("Save workbook…", self)
+        self.save_action.triggered.connect(self.save_workbook)
+        # Saving before a run would write an empty workbook over last week's.
+        self.save_action.setEnabled(False)
+        self.menuBar().addMenu("&File").addAction(self.save_action)
+
+    # ------------------------------------------------------------------ probes
+
+    def header_text(self) -> str:
+        """What the header shows. Falls back to styled text when no logo file
+        is present, so the app runs before the user drops one in."""
+        return self.title.text()
+
+    def has_logo(self) -> bool:
+        return not self.logo.pixmap().isNull()
+
+    def log_text(self) -> str:
+        return self.log.toPlainText()
+
+    def window_summary(self) -> str:
+        return self.window_label.text()
+
+    # -------------------------------------------------------------- date range
+
+    def set_week(self, monday: date) -> None:
+        self.week_edit.blockSignals(True)
+        self.week_edit.setDate(QDate(monday.year, monday.month, monday.day))
+        self.week_edit.blockSignals(False)
+        self._refresh_window_label(monday)
+
+    def selected_monday(self) -> date:
+        qd = self.week_edit.date()
+        return resolve_monday(f"{qd.year():04d}-{qd.month():02d}-{qd.day():02d}",
+                              date.today())
+
+    def _on_week_changed(self, _qdate: QDate) -> None:
+        self._refresh_window_label(self.selected_monday())
+
+    def _refresh_window_label(self, monday: date) -> None:
+        """Name all four windows before running, so the user can see what will be
+        pulled rather than discovering it in the output."""
+        windows = [week_window(monday), *prior_windows(monday, count=3)]
+        self.window_label.setText(
+            "Pulling: " + "  ·  ".join(week_label(w) for w in windows))
+
+    # -------------------------------------------------------------------- run
+
+    def start_run(self) -> None:
+        ok, why = self.state.can_run()
+        if not ok:
+            QMessageBox.information(self, "Nothing to run", why)
+            return
+        monday = self.selected_monday()
+        root = Path(self._config.get("output_root") or Path.cwd())
+        request = RunRequest(
+            monday=monday, today=date.today(), settings=self.state.settings,
+            roster=list(self.state.roster), selected=set(self.state.selected),
+            output_root=root)
+
+        self.run_button.setEnabled(False)
+        self._log(f"Starting run for {week_label(week_window(monday))}")
+
+        self._thread = QThread(self)
+        self._worker = PortalWorker(request)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished.connect(self._on_finished)
+        self._worker.failed.connect(self._on_failed)
+        self._thread.start()
+
+    def _on_progress(self, label: str, done: int, total: int) -> None:
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(done)
+        self._log(f"[{done}/{total}] {label}")
+
+    def _on_finished(self, result) -> None:
+        self._result = result
+        self.preview.show_report(result.report)
+        self.save_action.setEnabled(True)
+        self.run_button.setEnabled(True)
+        self._log(f"Done. {len(result.report.deviations)} deviation(s) — review "
+                  f"them before saving.")
+        self._stop_thread()
+
+    def _on_failed(self, message: str) -> None:
+        self.run_button.setEnabled(True)
+        self._log(f"Run failed: {message}")
+        QMessageBox.critical(self, "Run failed", message)
+        self._stop_thread()
+
+    def _stop_thread(self) -> None:
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait()
+            self._thread = None
+            self._worker = None
+
+    # ------------------------------------------------------------------- save
+
+    def save_workbook(self) -> None:
+        if self._result is None:
+            return
+        suggested = output_path(
+            Path(self._config.get("output_root") or Path.cwd()),
+            self._result.report.window)
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Save workbook", str(suggested), "Excel workbook (*.xlsx)")
+        if not chosen:
+            return
+        try:
+            written = self._write(Path(chosen))
+        except WorkbookLocked as exc:
+            # Already actionable ("close it in Excel and retry"), and Save stays
+            # enabled so the retry is one click away.
+            self._log(f"Save blocked: {exc}")
+            QMessageBox.warning(self, "Workbook is locked", str(exc))
+            return
+        except Exception:                          # noqa: BLE001 - surface it
+            detail = traceback.format_exc(limit=3)
+            self._log(f"Save failed:\n{detail}")
+            QMessageBox.critical(self, "Save failed", detail)
+            return
+        self._log(f"Saved {written}")
+
+    def _write(self, target: Path) -> Path:
+        from wtr.report.excel_writer import write_workbook
+        return write_workbook(self._result.report, target,
+                              raw_records=self._result.records)
+
+    # -------------------------------------------------------------------- log
+
+    def _log(self, message: str) -> None:
+        """The log is copy/saveable, so it carries step names only — never a
+        credential, which could otherwise be pasted into a ticket."""
+        self.log.appendPlainText(message)

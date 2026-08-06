@@ -31,6 +31,20 @@ def assets_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent / "assets"
 
 
+ICON_NAME = "clock_icon.ico"
+
+
+def icon_path() -> Path | None:
+    """The generated clock icon, or None before it has been generated.
+
+    Returns None rather than raising so the app runs from source before anyone
+    has run scripts/make_clock_icon.py -- a missing window icon is cosmetic, and
+    refusing to start over it would be absurd.
+    """
+    candidate = assets_dir() / ICON_NAME
+    return candidate if candidate.is_file() else None
+
+
 def logo_path() -> Path | None:
     """The first LOGO_CANDIDATES entry that exists, or None if none do."""
     base = assets_dir()

@@ -302,3 +302,88 @@ def test_the_panel_loads_the_persisted_rules_not_hardcoded_defaults(qapp):
 
     assert panel.spins["regular_days_baseline"].value() == pytest.approx(3.86)
     assert panel.spins["red_threshold"].value() == pytest.approx(6.0)
+
+
+# ------------------------------------------------------------------- MainWindow
+
+def _window(monkeypatch, tmp_path):
+    """A MainWindow with Path.home() isolated, so startup load/save can never
+    touch the real ~/.contoso/ (a working username and a curated 78-member
+    roster live there)."""
+    from pathlib import Path as _P
+
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    from wtr.gui.main_window import MainWindow
+    return MainWindow()
+
+
+def test_save_is_disabled_until_a_report_exists(qapp, monkeypatch, tmp_path):
+    """Saving before a run would write an empty workbook over last week's."""
+    win = _window(monkeypatch, tmp_path)
+    assert not win.save_action.isEnabled()
+
+
+def test_the_header_shows_the_logo_when_the_real_file_is_present(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    assert "Contoso" in win.header_text()
+    assert win.has_logo(), "the committed assets/brand-logo.png should load"
+
+
+def test_the_header_falls_back_to_text_when_no_logo_is_present(qapp, monkeypatch, tmp_path):
+    """The user supplies the logo; the app must run before they do, and must not
+    show a broken-image box."""
+    import wtr.gui.assets as assets_mod
+
+    monkeypatch.setattr(assets_mod, "logo_path", lambda: None)
+    win = _window(monkeypatch, tmp_path)
+    assert "Contoso" in win.header_text()
+    assert not win.has_logo()
+
+
+def test_the_date_range_names_all_four_windows_before_running(qapp, monkeypatch, tmp_path):
+    """The user should see what will be pulled, not discover it in the output."""
+    from datetime import date
+
+    win = _window(monkeypatch, tmp_path)
+    win.set_week(date(2026, 1, 26))
+    summary = win.window_summary()
+    assert "01-26 to 01-31" in summary
+    assert summary.count(" to ") == 4          # current plus three history windows
+
+
+def test_the_default_week_is_the_last_complete_one(qapp, monkeypatch, tmp_path):
+    """A Monday, and never a partial current week."""
+    win = _window(monkeypatch, tmp_path)
+    assert win.selected_monday().weekday() == 0
+
+
+def test_a_corrupt_roster_warns_and_still_opens(qapp, monkeypatch, tmp_path):
+    """RosterFileUnreadable must not escape as a traceback. The window opens with
+    the error logged so the user can fix the file, rather than the app refusing
+    to start or -- worse -- overwriting it."""
+    import wtr.gui.main_window as mw
+    from wtr.store.roster import RosterFileUnreadable
+
+    def boom(path=None):
+        raise RosterFileUnreadable("wtr_roster.json exists but could not be read")
+
+    # Patch the class MainWindow actually holds, not wtr.gui.state's module
+    # global. test_gui_state.py reloads that module to prove it imports without
+    # Qt, after which the module-level name and the reference main_window bound
+    # at import time can diverge -- so patching the module global passed in
+    # isolation and silently did nothing in a full-suite run.
+    monkeypatch.setattr(mw.AppState, "load", staticmethod(boom))
+    monkeypatch.setattr(
+        "PySide6.QtWidgets.QMessageBox.warning",
+        staticmethod(lambda *a, **k: None))
+    win = _window(monkeypatch, tmp_path)
+    assert "unreadable" in win.log_text().lower()
+
+
+def test_the_progress_log_records_steps_and_no_credential(qapp, monkeypatch, tmp_path):
+    """The log is copy/saveable, so anything in it can end up in a ticket."""
+    win = _window(monkeypatch, tmp_path)
+    win._on_progress("Logging in", 1, 4)
+    text = win.log_text()
+    assert "[1/4] Logging in" in text
+    assert "s3cret" not in text and "password" not in text.lower()
