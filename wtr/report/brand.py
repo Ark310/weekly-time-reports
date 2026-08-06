@@ -21,8 +21,15 @@ BOLD = Font(bold=True)
 DATE_FORMAT = "mm-dd-yy"
 HOURS_FORMAT = "0.00"
 
-_RED_FILL = PatternFill(start_color="FFFFC7CE", end_color="FFFFC7CE", fill_type="solid")
-_RED_FONT = Font(color="FF9C0006")
+# Public, unlike the other rule colours below: the GUI preview panel (Task 8)
+# must flag a below-threshold average the same red the workbook renders it in,
+# so wtr.gui.palette derives its pair from these rather than an underscore
+# name that is free to change without notice.
+RED_BG = "FFFFC7CE"
+RED_FG = "FF9C0006"
+
+_RED_FILL = PatternFill(start_color=RED_BG, end_color=RED_BG, fill_type="solid")
+_RED_FONT = Font(color=RED_FG)
 _AMBER_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_type="solid")
 _AMBER_FONT = Font(color="FF9C5700")
 _STRONG_FILL = PatternFill(start_color="FFFF8A8A", end_color="FFFF8A8A", fill_type="solid")

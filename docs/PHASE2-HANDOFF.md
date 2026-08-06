@@ -142,3 +142,62 @@ Kept because each was wrong in a way that would recur:
 **One spec correction outstanding:** §6's formula table still shows `K` as `=I4-J4`, which
 contradicted §5's `max(I − J, 0)` and caused the Critical. The code is now correct; the table
 should be updated to `=MAX(I4-J4,0)`.
+
+---
+
+## Phase 3: the exe build — RESOLVED 2026-08-06
+
+**The exe now builds and runs.** Defender exclusions were added (with the owner's
+explicit approval, via an elevated prompt) for:
+
+```
+<project>uild
+<project>\dist
+```
+
+`python -m PyInstaller wtr.spec --noconfirm` then completes: icon copied, manifest
+embedded, PKG appended. Result is **113 MB**, and the Qt exclusions in the spec are
+doing their job — a WebEngine-inclusive bundle would exceed 250 MB.
+
+**Smoke test performed.** Note that PyInstaller onefile spawns a child: the parent
+bootloader shows ~7 MB and *no* window title, so inspecting the parent alone looks
+like a failure. The child renders `Contoso — Weekly Time Ledger` at ~140 MB working
+set. Check `Get-Process` for the child before concluding a frozen build is broken.
+
+The bundle was verified to contain the dependencies that fail *only* when frozen:
+`keyring.backends.Windows`, `win32ctypes`, `playwright`, `openpyxl.writer`, and both
+`assets/` files.
+
+### Original diagnosis, kept because the failure mode will recur
+
+
+`wtr.spec` is complete and correct — PyInstaller's **Analysis stage succeeds fully**,
+resolving every hidden import that matters (`keyring.backends.Windows`,
+`win32ctypes.core`, all of `playwright`, all of `openpyxl`), and it builds the PYZ
+and PKG. Only the final `EXE` step fails:
+
+```
+win32ctypes.pywin32.pywintypes.error: (225, 'BeginUpdateResourceW',
+  'Operation did not complete successfully because the file contains a virus
+   or potentially unwanted software.')
+```
+
+Windows Defender blocks `BeginUpdateResource` on the freshly built binary — a
+well-known false positive on PyInstaller's bootloader stub, not anything specific
+to this project. Confirmed it is not a OneDrive interaction: the same failure
+occurs building to `%LOCALAPPDATA%\Temp`. Confirmed it is not the icon: it also
+fails with `icon=None`, because PyInstaller embeds a manifest through the same API.
+
+The 270 KB exe left behind by a failed run is **the bootloader alone with no
+payload appended** — it is not a working build and should be deleted, not tested.
+
+**To finish it**, one of:
+
+1. **Add a Defender exclusion** for the build and dist directories (needs admin).
+   This is a security-posture change on the developer's machine, so it is the
+   owner's decision to make, not something to do silently in a build script.
+2. **Build on a machine or CI runner without that policy.**
+3. **Ship from source** — `python -m wtr.gui` works today and needs no packaging.
+
+Nothing else in Phase 3 depends on this. The GUI, the icon, and the spec are all
+done; only the final link step is externally blocked.
