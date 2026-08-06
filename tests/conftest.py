@@ -40,6 +40,22 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    """Never let a modal dialog block the suite.
+
+    QMessageBox.critical/warning/information block waiting for a click, so a test
+    that triggers an unexpected error dialog hangs forever instead of failing --
+    which is exactly what happened while writing the Run-path tests, costing a
+    two-minute timeout with no error message to read.
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    for name in ("critical", "warning", "information", "question", "about"):
+        monkeypatch.setattr(QMessageBox, name,
+                            staticmethod(lambda *a, **k: None), raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _close_widgets_after_each_test():
     """Destroy every top-level widget a test created, while the QApplication is
     still alive.

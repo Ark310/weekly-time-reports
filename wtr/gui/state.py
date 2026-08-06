@@ -116,10 +116,10 @@ class AppState:
         five Settings fields would wipe the user's configured `username` and the
         CLI would then fail with "No username configured".
         """
-        _config.save({**_config.load(), **self._settings_fields()})
+        _config.save({**_config.load(), **self.settings_fields()})
         return _save_roster(self.roster, path)
 
-    def _settings_fields(self) -> dict[str, object]:
+    def settings_fields(self) -> dict[str, object]:
         """The Settings fields in the flat, JSON-friendly shape config.py stores.
 
         holiday_locations goes back out as a sorted list so the file is stable

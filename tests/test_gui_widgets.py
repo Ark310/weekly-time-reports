@@ -387,3 +387,81 @@ def test_the_progress_log_records_steps_and_no_credential(qapp, monkeypatch, tmp
     text = win.log_text()
     assert "[1/4] Logging in" in text
     assert "s3cret" not in text and "password" not in text.lower()
+
+
+def _fake_fetcher(settings, monday, today):
+    """Stands in for the live portal. Shape must match wtr.cli._default_fetcher:
+    (rows, prior_rows, leaves, calendar_entries, users, deviations, records)."""
+    from datetime import timedelta
+
+    from wtr.core.model import LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    rows = [LedgerRow("moretti", monday + timedelta(days=d), 7.5)
+            for d in range(6)]
+    return (rows, rows, [], [],
+            [PortalUser("moretti", "Moretti Zion", CONTOSO, True)],
+            [], [{"UserName": "moretti", "DURATION": "7.5"}])
+
+
+def _window_with_fetcher(monkeypatch, tmp_path, fetcher=_fake_fetcher):
+    from pathlib import Path as _P
+
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    from wtr.gui.main_window import MainWindow
+    win = MainWindow(fetcher=fetcher)
+    win._config["output_root"] = str(tmp_path / "out")
+    return win
+
+
+def test_a_full_run_populates_the_preview_and_enables_save(qapp, monkeypatch, tmp_path):
+    """The end-to-end flow the whole window exists for.
+
+    Nothing tested this before: start_run hardcoded its worker with no fetcher
+    seam, so the Run path could only ever be exercised against the live portal.
+    """
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    assert not win.save_action.isEnabled()
+
+    win.run_synchronously()
+
+    assert win.preview.member_count() > 0, "the preview should show members"
+    assert win.save_action.isEnabled(), "Save must unlock once a report exists"
+    assert "Done." in win.log_text()
+
+
+def test_a_run_that_fails_reports_it_and_leaves_save_disabled(qapp, monkeypatch, tmp_path):
+    """A portal failure must not leave Save armed over an empty report."""
+    def boom(settings, monday, today):
+        raise RuntimeError("portal unreachable")
+
+    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.critical",
+                        staticmethod(lambda *a, **k: None))
+    win = _window_with_fetcher(monkeypatch, tmp_path, fetcher=boom)
+
+    win.run_synchronously()
+
+    assert not win.save_action.isEnabled()
+    assert "failed" in win.log_text().lower()
+    assert "portal unreachable" in win.log_text()
+
+
+def test_a_completed_run_writes_a_real_workbook(qapp, monkeypatch, tmp_path):
+    """Proves the Save path end to end, not just that the button lit up."""
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+
+    target = tmp_path / "out" / "wb.xlsx"
+    written = win._write(target)
+
+    assert written.exists() and written.stat().st_size > 0
+    import openpyxl
+    wb = openpyxl.load_workbook(written)
+    assert "General Report" in wb.sheetnames
+    wb.close()
+
+
+def test_the_progress_bar_advances_during_a_run(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    assert win.progress.value() == win.progress.maximum()

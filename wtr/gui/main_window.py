@@ -44,8 +44,14 @@ LOGO_HEIGHT = 34            # the supplied logo is 298x70; scale by height
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, fetcher=None) -> None:
+        """`fetcher` is a seam, mirroring `wtr.cli.run(fetcher=...)`.
+
+        Without it the Run path could only be exercised against the live portal,
+        so the one flow the whole window exists for went untested.
+        """
         super().__init__(parent)
+        self._fetcher = fetcher
         self.setWindowTitle(HEADER_TEXT)
         self.setStyleSheet(palette.stylesheet())
 
@@ -194,24 +200,57 @@ class MainWindow(QMainWindow):
         if not ok:
             QMessageBox.information(self, "Nothing to run", why)
             return
-        monday = self.selected_monday()
-        root = Path(self._config.get("output_root") or Path.cwd())
-        request = RunRequest(
-            monday=monday, today=date.today(), settings=self.state.settings,
-            roster=list(self.state.roster), selected=set(self.state.selected),
-            output_root=root)
+        request = self._build_request()
+        monday = request.monday
 
         self.run_button.setEnabled(False)
         self._log(f"Starting run for {week_label(week_window(monday))}")
 
         self._thread = QThread(self)
-        self._worker = PortalWorker(request)
+        self._worker = PortalWorker(request, fetcher=self._fetcher)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         self._thread.start()
+
+    def run_synchronously(self) -> None:
+        """Run in-process, no QThread. For tests and for a future --headless mode.
+
+        The threaded path exists so the UI never blocks; this shares the exact
+        same worker, signals and handlers so a test exercises the real flow
+        rather than a parallel imitation of it.
+        """
+        ok, why = self.state.can_run()
+        if not ok:
+            return
+        request = self._build_request()
+        worker = PortalWorker(request, fetcher=self._fetcher)
+        worker.progress.connect(self._on_progress)
+        worker.finished.connect(self._on_finished)
+        worker.failed.connect(self._on_failed)
+        worker.run()
+
+    def _build_request(self) -> RunRequest:
+        """RunRequest.settings is the CONFIG DICT, not the Settings dataclass.
+
+        The fetcher needs portal_url / username / headless and calls .get() on
+        it; run_pipeline derives the calculation Settings from the same dict. An
+        earlier version of this method passed self.state.settings, so every run
+        died with "'Settings' object has no attribute 'get'" -- and nothing
+        caught it, because start_run had no fetcher seam and the Run path was
+        therefore never exercised by a test.
+
+        The live rules are merged over the stored config so a change in the rules
+        panel takes effect on the next run without having to save first.
+        """
+        return RunRequest(
+            monday=self.selected_monday(), today=date.today(),
+            settings={**self._config, **self.state.settings_fields()},
+            roster=list(self.state.roster),
+            selected=set(self.state.selected),
+            output_root=Path(self._config.get("output_root") or Path.cwd()))
 
     def _on_progress(self, label: str, done: int, total: int) -> None:
         self.progress.setRange(0, max(total, 1))
@@ -220,6 +259,10 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, result) -> None:
         self._result = result
+        # The pipeline's last progress emission is "Writing the workbook", which
+        # arrives before the write completes, so the bar would otherwise sit one
+        # step short forever and read as an unfinished run.
+        self.progress.setValue(self.progress.maximum())
         self.preview.show_report(result.report)
         self.save_action.setEnabled(True)
         self.run_button.setEnabled(True)
