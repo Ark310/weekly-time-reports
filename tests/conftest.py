@@ -18,6 +18,13 @@ import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
+# Held at module scope so the QApplication is not garbage-collected while Qt
+# still owns live C++ widgets. Without this, the suite passed but segfaulted
+# during interpreter shutdown -- harmless to the exit code today, but a crash on
+# exit is exactly the noise that hides a real one later.
+_APP: QApplication | None = None
+
+
 @pytest.fixture(scope="session")
 def qapp():
     """One QApplication for the whole test session.
@@ -27,5 +34,25 @@ def qapp():
     an existing instance if one is already alive rather than assuming it is
     always the first fixture to run.
     """
-    app = QApplication.instance() or QApplication([])
-    yield app
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    yield _APP
+
+
+@pytest.fixture(autouse=True)
+def _close_widgets_after_each_test():
+    """Destroy every top-level widget a test created, while the QApplication is
+    still alive.
+
+    Qt destroys C++ objects in an order Python's garbage collector does not
+    control, so widgets surviving until interpreter shutdown are torn down after
+    the QApplication has gone -- which segfaults.
+    """
+    yield
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    app.processEvents()

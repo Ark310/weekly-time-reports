@@ -221,6 +221,18 @@ class AppState:
     def set_department(self, username: str, department: str) -> None:
         self._replace_entry(username, department=department)
 
+    def set_display_name(self, username: str, display_name: str) -> None:
+        """Set the human-readable name shown beside the username.
+
+        The roster editor exposes this as an editable column, and the old
+        attendance workbook keyed on full names (`moretti` = "Moretti
+        Zion"), so it has to be correctable. Falls back to the username when
+        blanked, so a cleared cell shows something identifiable rather than an
+        empty row.
+        """
+        cleaned = display_name.strip() or username
+        self._replace_entry(username, display_name=cleaned)
+
     def set_included(self, username: str, on: bool) -> None:
         self._replace_entry(username, included=on)
 
