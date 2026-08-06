@@ -181,3 +181,124 @@ def test_blanking_a_display_name_falls_back_to_the_username(qapp):
     editor.table.item(0, COL["display name"]).setText("   ")
 
     assert state.departments()["Development"][0].display_name == "moretti"
+
+
+# ------------------------------------------------------------------ PreviewPane
+
+def _report(*, absent=0.0, per_day=7.5, threshold=7.0, extra_deviations=0):
+    """Build a real report. `per_day` is hours logged on EACH of the six days.
+
+    Spreading the hours matters: Days Reported is 4.86, so a single 7.5-hour day
+    averages 1.54 and would flag as below-threshold. The average only approximates
+    `per_day` when every day is worked.
+    """
+    from datetime import date, timedelta
+
+    from wtr.core.assemble import build_report
+    from wtr.core.model import Deviation, LeaveRecord, LedgerRow
+    from wtr.core.model import RosterEntry as RE
+
+    monday = date(2026, 1, 26)
+    rows = [LedgerRow("moretti", monday + timedelta(days=d), per_day)
+            for d in range(6)]
+    leaves = ([LeaveRecord("slena", "Leave", monday, monday + timedelta(days=5))]
+              if absent else [])
+    report = build_report(
+        ledger_rows=rows, leaves=leaves, calendar_entries=[],
+        roster=[RE("moretti", "Moretti Zion", "Development"),
+                RE("slena", "Tessa Lena", "SQA")],
+        monday=monday, settings=Settings(red_threshold=threshold))
+    for i in range(extra_deviations):
+        report.deviations.append(Deviation("synthetic", f"s{i}", "filler"))
+    return report
+
+
+def _row_of(pane, username: str) -> int:
+    for row in range(pane.member_count()):
+        if pane.cell_text(row, "Member") == username:
+            return row
+    raise AssertionError(f"{username} not in the preview")
+
+
+def test_every_deviation_is_shown_with_no_cap(qapp):
+    """The live runs produced 94-102 deviations, including five people whose
+    hours were silently excluded. The CLI prints only the first twenty and says
+    so; truncating here would let a wrong report ship unnoticed."""
+    from wtr.gui.preview import PreviewPane
+
+    report = _report(extra_deviations=102)
+    pane = PreviewPane()
+    pane.show_report(report)
+    assert pane.deviation_count() == len(report.deviations)
+    assert pane.deviation_count() >= 102
+
+
+def test_a_below_threshold_average_is_flagged_with_the_workbook_colours(qapp):
+    """A cell flagged here must look like the cell the reader opens in Excel."""
+    from wtr.gui.preview import PreviewPane
+
+    pane = PreviewPane()
+    pane.show_report(_report(per_day=3.0, threshold=7.0))
+    assert pane.is_flagged(_row_of(pane, "moretti"))
+
+
+def test_an_above_threshold_average_is_not_flagged(qapp):
+    from wtr.gui.preview import PreviewPane
+
+    pane = PreviewPane()
+    pane.show_report(_report(per_day=7.5, threshold=7.0))
+    assert not pane.is_flagged(_row_of(pane, "moretti"))
+
+
+def test_a_fully_absent_member_renders_na_not_zero(qapp):
+    """Showing 0.00 would read as "logged nothing" and invite a wrong
+    conversation about someone who was on approved leave."""
+    from wtr.gui.preview import PreviewPane
+
+    pane = PreviewPane()
+    pane.show_report(_report(absent=5.0))
+    assert pane.cell_text(_row_of(pane, "slena"), "Average") == "N/A"
+
+
+# ------------------------------------------------------------------- RulesPanel
+
+def test_editing_the_baseline_updates_settings(qapp):
+    from wtr.gui.rules_panel import RulesPanel
+
+    state = _state([("a", "A", "SQA", True)])
+    panel = RulesPanel()
+    panel.set_state(state)
+
+    panel.spins["regular_days_baseline"].setValue(3.86)
+
+    assert state.settings.regular_days_baseline == pytest.approx(3.86)
+
+
+def test_the_panel_shows_what_the_report_will_actually_use(qapp):
+    """set_rule can refuse a value, so the panel reads back rather than trusting
+    its own spin box -- otherwise it would display a baseline the report ignores."""
+    from wtr.gui.rules_panel import RulesPanel
+
+    state = _state([("a", "A", "SQA", True)])
+    panel = RulesPanel()
+    panel.set_state(state)
+
+    spin = panel.spins["regular_days_baseline"]
+    spin.setRange(-5.0, 7.0)             # let an invalid value through the widget
+    spin.setValue(-1.0)
+
+    assert state.settings.regular_days_baseline > 0
+    assert spin.value() == pytest.approx(state.settings.regular_days_baseline)
+
+
+def test_the_panel_loads_the_persisted_rules_not_hardcoded_defaults(qapp):
+    from wtr.core.model import Settings as S
+    from wtr.gui.rules_panel import RulesPanel
+
+    state = _state([("a", "A", "SQA", True)])
+    state.settings = S(regular_days_baseline=3.86, red_threshold=6.0)
+    panel = RulesPanel()
+    panel.set_state(state)
+
+    assert panel.spins["regular_days_baseline"].value() == pytest.approx(3.86)
+    assert panel.spins["red_threshold"].value() == pytest.approx(6.0)
