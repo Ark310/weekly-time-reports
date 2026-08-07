@@ -714,3 +714,115 @@ def test_show_status_updates_the_message(qapp):
     show_status(splash, "Loading roster…")
     assert "Loading roster" in splash.message()
     splash.close()
+
+
+# --- email panel ----------------------------------------------------------
+
+def _email_panel(qapp, config=None):
+    from wtr.gui.email_panel import EmailPanel
+
+    panel = EmailPanel()
+    panel.set_config(dict(config or {}))
+    return panel
+
+
+def test_recipients_are_one_per_line_with_blanks_dropped(qapp):
+    panel = _email_panel(qapp)
+    panel.recipients.setPlainText("a@x.com\n\n  b@x.com  \n   \n")
+    assert panel.recipient_list() == ["a@x.com", "b@x.com"]
+
+
+def test_the_panel_loads_and_writes_back_the_email_settings(qapp):
+    config = {"email_sender": "user@contoso.example",
+              "email_recipients": ["user@contoso.example"],
+              "email_schedule_day": "FRI", "email_schedule_time": "17:30"}
+    panel = _email_panel(qapp, config)
+    assert panel.sender.text() == "user@contoso.example"
+    assert panel.recipient_list() == ["user@contoso.example"]
+    assert panel.day.currentText() == "FRI"
+    assert panel.time.time().toString("HH:mm") == "17:30"
+
+    panel.recipients.setPlainText("user@contoso.example")
+    assert panel._config["email_recipients"] == ["user@contoso.example"]
+
+
+def test_the_send_button_is_disabled_until_a_report_exists(qapp):
+    """Emailing before a run would attach a workbook that does not exist."""
+    panel = _email_panel(qapp)
+    assert not panel.send_button.isEnabled()
+    panel.set_report_available(True)
+    assert panel.send_button.isEnabled()
+
+
+def test_scheduling_is_refused_without_a_recipient(qapp):
+    """A weekly task that emails nobody is a task that fails silently forever."""
+    calls: list = []
+
+    def runner(argv):
+        from wtr.notify.schedule import RunnerResult
+        calls.append(argv)
+        return RunnerResult(0)
+
+    panel = _email_panel(qapp)
+    panel.enable_schedule(runner=runner)
+    assert calls == [], "schtasks must not be invoked with no recipients"
+    assert "recipient" in panel.schedule_status.text().lower()
+
+
+def test_enabling_the_schedule_reports_the_real_status(qapp):
+    from wtr.notify.schedule import RunnerResult
+
+    def runner(argv):
+        if "/Query" in argv:
+            return RunnerResult(0, "Status:    Ready\n", "")
+        return RunnerResult(0)
+
+    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"]})
+    panel.enable_schedule(runner=runner)
+    assert "Scheduled" in panel.schedule_status.text()
+    assert "Ready" in panel.schedule_status.text()
+
+
+def test_a_failed_registration_is_reported_not_claimed_as_success(qapp):
+    """A panel claiming a schedule exists when registration failed means nobody
+    finds out until a week of reports is missing."""
+    from wtr.notify.schedule import RunnerResult
+
+    def denied(_argv):
+        return RunnerResult(1, "", "Access is denied.")
+
+    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"]})
+    panel.enable_schedule(runner=denied)
+    assert "could not schedule" in panel.schedule_status.text().lower()
+    assert "Scheduled —" not in panel.schedule_status.text()
+
+
+def test_the_panel_does_not_query_the_real_scheduler_on_construction(qapp):
+    """task_status shells out to schtasks. Doing it per construction cost a
+    subprocess at app startup and made every GUI test touch the real scheduler."""
+    panel = _email_panel(qapp)
+    assert "press Check" in panel.schedule_status.text()
+
+
+def test_the_panel_states_the_logged_on_constraint(qapp):
+    """Outlook cannot be driven from a logged-out session, so the user must know
+    the weekly task only fires while they are signed in."""
+    from wtr.gui.email_panel import LOGGED_ON_NOTE
+
+    assert "logged-out" in LOGGED_ON_NOTE or "signed in" in LOGGED_ON_NOTE
+
+
+def test_the_email_tab_is_present_and_save_pdf_starts_disabled(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    tabs = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+    assert "Email" in tabs
+    assert not win.save_pdf_action.isEnabled()
+    assert not win.email_action.isEnabled()
+
+
+def test_a_completed_run_enables_save_pdf_and_email(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    assert win.save_pdf_action.isEnabled()
+    assert win.email_action.isEnabled()
+    assert win.email_panel.send_button.isEnabled()

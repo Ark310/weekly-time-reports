@@ -18,6 +18,14 @@ DEFAULTS: dict = {
     "half_day_weight": 0.5,
     "red_threshold": 7.0,
     "holiday_locations": ["Offshore", "Karachi"],
+    # Email. Recipients are ordinary config, not secrets -- no password is ever
+    # stored for email, because Outlook sends through the user's own authenticated
+    # profile.
+    "email_recipients": [],
+    "email_subject": None,
+    "email_sender": None,
+    "email_schedule_day": "MON",
+    "email_schedule_time": "09:00",
 }
 _SECRET_HINTS = ("password", "pass", "secret", "token", "key")
 

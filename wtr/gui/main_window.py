@@ -31,6 +31,7 @@ from wtr.cli import output_path, resolve_monday
 from wtr.core.calendar import prior_windows, week_label, week_window
 from wtr.gui import assets, palette
 from wtr.gui.departments import DepartmentsPane
+from wtr.gui.email_panel import EmailPanel
 from wtr.gui.preview import PreviewPane
 from wtr.gui.roster_editor import RosterEditor
 from wtr.gui.rules_panel import RulesPanel
@@ -157,7 +158,13 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.selection_tree, "People")
         self.tabs.addTab(self.roster_editor, "Roster")
+        self.email_panel = EmailPanel()
+        self.email_panel.set_config(self._config)
+        self.email_panel.settings_changed.connect(self._on_email_settings_changed)
+        self.email_panel.send_requested.connect(self.email_report)
+
         self.tabs.addTab(self.rules_panel, "Rules")
+        self.tabs.addTab(self.email_panel, "Email")
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -199,9 +206,20 @@ class MainWindow(QMainWindow):
 
         self.save_action = QAction("Save workbook…", self)
         self.save_action.triggered.connect(self.save_workbook)
-        # Saving before a run would write an empty workbook over last week's.
-        self.save_action.setEnabled(False)
-        self.menuBar().addMenu("&File").addAction(self.save_action)
+        self.save_pdf_action = QAction("Save PDF…", self)
+        self.save_pdf_action.triggered.connect(self.save_pdf)
+        self.email_action = QAction("Email the report…", self)
+        self.email_action.triggered.connect(self.email_report)
+        # All three stay disabled until a report exists: saving or emailing
+        # beforehand would write an empty workbook over last week's, or send a
+        # manager an attachment with nothing in it.
+        for action in (self.save_action, self.save_pdf_action, self.email_action):
+            action.setEnabled(False)
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(self.save_action)
+        file_menu.addAction(self.save_pdf_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.email_action)
 
     # ------------------------------------------------------------------ probes
 
@@ -314,7 +332,12 @@ class MainWindow(QMainWindow):
         self.progress.setValue(self.progress.maximum())
         self.preview.show_report(result.report)
         self.departments.show_report(result.report)
-        self.save_action.setEnabled(True)
+        # All three together: enabling only some of them left the File-menu
+        # Email item greyed out forever while the Email tab's button worked,
+        # which reads as a broken menu.
+        for action in (self.save_action, self.save_pdf_action, self.email_action):
+            action.setEnabled(True)
+        self.email_panel.set_report_available(True)
         self.run_button.setEnabled(True)
         self._log(f"Done. {len(result.report.deviations)} deviation(s) — review "
                   f"them before saving.")
@@ -359,6 +382,83 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save failed", detail)
             return
         self._log(f"Saved {written}")
+
+    def _on_email_settings_changed(self) -> None:
+        """Persist the email settings as they are edited.
+
+        Merged over what is already on disk so a rules-only or email-only edit
+        cannot wipe the configured username, which is what the CLI needs to run.
+        """
+        from wtr.store.config import save as save_config
+
+        save_config({**self._config})
+        self._log("Email settings saved.")
+
+    def save_pdf(self) -> None:
+        if self._result is None:
+            return
+        from wtr.report.pdf_writer import PdfLocked, write_pdf
+
+        suggested = output_path(
+            Path(self._config.get("output_root") or Path.cwd()),
+            self._result.report.window).with_suffix(".pdf")
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Save PDF", str(suggested), "PDF document (*.pdf)")
+        if not chosen:
+            return
+        try:
+            written = write_pdf(self._result.report, Path(chosen))
+        except PdfLocked as exc:
+            self._log(f"Save blocked: {exc}")
+            QMessageBox.warning(self, "PDF is locked", str(exc))
+            return
+        self._log(f"Saved {written}")
+
+    def email_report(self) -> None:
+        """Write both outputs to a temp folder and email them.
+
+        Writes fresh copies rather than reusing whatever the user may have saved,
+        so the attachments always match the report on screen.
+        """
+        if self._result is None:
+            return
+        recipients = self.email_panel.recipient_list()
+        if not recipients:
+            QMessageBox.information(
+                self, "No recipients",
+                "Add at least one recipient on the Email tab first.")
+            return
+
+        from tempfile import mkdtemp
+
+        from wtr.core.calendar import week_label
+        from wtr.notify.outlook import default_body, default_subject, send_report
+        from wtr.report.pdf_writer import write_pdf
+
+        report = self._result.report
+        week = week_label(report.window)
+        try:
+            folder = Path(mkdtemp())
+            workbook = self._write(folder / f"Contoso Time Ledger {week}.xlsx")
+            pdf = write_pdf(report, folder / f"Contoso Time Ledger {week}.pdf")
+            send_report(
+                to=recipients,
+                subject=self._config.get("email_subject")
+                or default_subject(week, __version__),
+                body=default_body(
+                    week=week, members=len(report.members),
+                    billable=report.billable_total,
+                    nonbillable=report.nonbillable_total,
+                    deviations=len(report.deviations)),
+                attachments=[workbook, pdf],
+                sender=self._config.get("email_sender") or None)
+        except Exception as exc:                   # noqa: BLE001 - surface it
+            self._log(f"Email failed: {type(exc).__name__}: {exc}")
+            QMessageBox.critical(self, "Email failed", str(exc))
+            return
+        self._log(f"Emailed {week} to {', '.join(recipients)}")
+        QMessageBox.information(
+            self, "Sent", f"Emailed {week} to {len(recipients)} recipient(s).")
 
     def _write(self, target: Path) -> Path:
         from wtr.report.excel_writer import write_workbook
