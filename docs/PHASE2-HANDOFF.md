@@ -274,3 +274,75 @@ make it fail every week, silently.
   QWidget.** The full suite died at ~test 162 with exit 127 while every GUI file
   passed in isolation, which disguised it as a hang. `tests/conftest.py` now
   constructs the QApplication session-first.
+
+
+---
+
+# v0.0.3 — findings and decisions (2026-08-07)
+
+Prompted by feedback that the UI was not intuitive, the Email tab could not be
+found, and the tables could not be expanded.
+
+## The Email tab was not hidden — it was not painted
+
+`QMainWindow, QWidget { background-color: ... }` also matches QTabBar. Setting any
+property on a widget class hands its painting to Qt's stylesheet engine, which then
+draws the sub-controls the sheet does not describe as plain rectangles. Measured on
+the real Windows platform: **only the selected tab was drawn** (a grey `#a6a6a6`
+pill) and every unselected tab rendered as blank white.
+
+So the complaint was literal. Worse, on the Email tab *Home* was invisible too,
+leaving no visible way back to the report. An earlier measurement — that the tab
+bar needed 360px in a 340px pane and Email sat clipped past the edge — was real but
+secondary; widening the pane alone would not have made it appear.
+
+The same hijack had stripped every QLineEdit, QPlainTextEdit, QComboBox, table,
+tree check indicator and scrollbar back to an unstyled default. That, not layout,
+is what made the window read as unfinished. Every affected class is now styled
+explicitly, still derived from `brand.py`.
+
+**The general lesson for this codebase: a global `QWidget` rule is not free.** Any
+widget class it touches must be styled deliberately, or it renders as whatever the
+stylesheet engine's fallback happens to be.
+
+## A use-after-free on every checkbox click
+
+`SelectionTree._on_item_changed` called `refresh()`, and `refresh()` calls
+`tree.clear()`. Reached from `itemChanged` — which Qt emits from the middle of
+`QTreeWidgetItem::setData` — that destroys the very item Qt goes on using once the
+handler returns. PySide6 confirms it directly: reading the item afterwards raises
+`Internal C++ object already deleted`.
+
+**It crashed roughly half of all full-suite runs** with an access violation whose
+site moved between runs (`test_gui_widgets.py:117` one run, `:68` the next), which
+is why it read as flakiness rather than a bug. Reading freed memory usually happens
+to succeed.
+
+A selection toggle can never change the tree's *structure* — only which boxes are
+checked — so the handler now resyncs check states in place and destroys nothing.
+Rebuilding was always doing more work than the event called for.
+
+## Qt's Stretch resize mode cannot express "at least this wide"
+
+A Stretch section ignores its declared width and *shrinks* when the columns do not
+fit. The nine member columns need ~870px; the results pane offers ~950 at a 1400px
+window, so "Department" was handed 80px and its own header rendered as `partme` —
+while the line directly below it asked for a scrollbar instead of squashing, which
+a Stretch section silently prevents. `minimumSectionSize` is no fix: it is global to
+the header, so raising it to 170 would force every numeric column to 170 as well.
+
+`preview._SlackTable` distributes the slack itself, never below the declared width,
+and stops managing a column the user has dragged.
+
+## Smaller measured findings
+
+- **Qt's tab close button draws no icon on the selected tab** (the button exists
+  and reports `isVisible()` true). Focusing a popped-out table therefore removed
+  its only way of closing. Replaced with one we paint, which closes by widget
+  identity — a captured index closes the wrong tab once an earlier one is gone.
+- **`sectionResized` fires for programmatic width changes too.** Connecting before
+  applying the declared widths marked the slack column "user-resized" during
+  construction, after which it was never managed again.
+- The last-run cache stores window-filtered **inputs**, not a finished report, and
+  rebuilds through `build_report`. A restored report is therefore what today's code
+  computes, not remembered numbers that could drift from it.
