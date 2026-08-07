@@ -17,6 +17,10 @@ dist/
 /time-ledger-review-*.csv
 /*.csv
 output/
+# Generated workbooks and PDFs. output_root defaults to the working directory,
+# so a real run drops these here holding staff hours -- same rule as above.
+Contoso Time Ledger *.xlsx
+Contoso Time Ledger *.pdf
 
 # Local machine state
 .claude/settings.local.json

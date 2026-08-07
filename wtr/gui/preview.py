@@ -258,8 +258,66 @@ class PreviewPane(QWidget):
         return item.background().color().name().lower() == palette.RED_FLAG_BG
 
 
+class _SlackTable(QTableWidget):
+    """A table whose spare width goes to one content column.
+
+    Qt's Stretch resize mode looked like the way to do this and is not: a Stretch
+    section ignores its declared width entirely and *shrinks* when the columns do
+    not fit. Measured at a 1400px window, the nine member columns need ~870px and
+    the results pane offers ~950, so "Department" was handed 80px and its own
+    header rendered as "partme" — while the line right below asked for a
+    scrollbar instead of squashing, which a Stretch section silently prevents.
+
+    Here the slack column never goes below its declared width; when the viewport
+    cannot fit the declared widths, the horizontal scrollbar appears as intended.
+    A column the user has dragged themselves is left alone from then on: a resize
+    handler that overwrote hand-set widths would undo the resizing this pane exists
+    to offer.
+    """
+
+    def __init__(self, columns: tuple[tuple[str, int], ...], slack: int,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(0, len(columns), parent)
+        self._widths = [width for _, width in columns]
+        self._slack = slack
+        self._user_resized = False
+        self._applying = False
+        for index, width in enumerate(self._widths):
+            self.setColumnWidth(index, width)
+        # Connected only after the declared widths are in place. Connected before,
+        # those very calls arrive as sectionResized and mark the slack column
+        # "user-resized" during construction, after which it is never managed
+        # again -- which is precisely the bug that made it stay at 170px.
+        self.horizontalHeader().sectionResized.connect(self._on_section_resized)
+
+    def _on_section_resized(self, index: int, _old: int, _new: int) -> None:
+        if index == self._slack and not self._applying:
+            self._user_resized = True       # theirs now; stop managing it
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_slack()
+
+    def _apply_slack(self) -> None:
+        if self._user_resized:
+            return
+        declared = sum(self._widths)
+        target = self._widths[self._slack] + max(
+            0, self.viewport().width() - declared)
+        if self.columnWidth(self._slack) == target:
+            return
+        self._applying = True
+        try:
+            self.setColumnWidth(self._slack, target)
+        finally:
+            self._applying = False
+
+
 def _table(columns: tuple[tuple[str, int], ...]) -> QTableWidget:
-    table = QTableWidget(0, len(columns))
+    slack_index = next(
+        (i for i, (name, _) in enumerate(columns) if name in ("Department", "Detail")),
+        len(columns) - 1)
+    table = _SlackTable(columns, slack_index)
     table.setHorizontalHeaderLabels([name for name, _ in columns])
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -271,16 +329,14 @@ def _table(columns: tuple[tuple[str, int], ...]) -> QTableWidget:
     # Stretch-everything behaviour squashed the member name into unreadability on
     # a narrow window, which is the complaint this fixes.
     header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-    for index, (_, width) in enumerate(columns):
-        table.setColumnWidth(index, width)
-    # Let a CONTENT column absorb the slack, not the last numeric one.
+    # The declared widths are applied by _SlackTable.__init__, before it starts
+    # listening for resizes -- setting them here would look like the user's doing.
+    # A CONTENT column absorbs the slack, not the last numeric one:
     # setStretchLastSection(True) gave "Non-Billable" a ~480px empty band on a
     # wide window while "Department" stayed squeezed and wrapped onto two lines.
+    # _SlackTable does the distributing -- see its docstring for why Qt's own
+    # Stretch mode cannot.
     header.setStretchLastSection(False)
-    stretch_index = next(
-        (i for i, (name, _) in enumerate(columns) if name in ("Department", "Detail")),
-        len(columns) - 1)
-    header.setSectionResizeMode(stretch_index, QHeaderView.ResizeMode.Stretch)
     # Scroll rather than squash when the window is narrower than the columns.
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)

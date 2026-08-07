@@ -98,6 +98,10 @@ class RunResult:
     report: WeeklyReport
     records: Sequence[Mapping[str, object]]
     output_path: Path
+    # The inputs this report was built from, so the window can cache the run and
+    # rebuild it on the next launch without touching the portal. Optional, because
+    # a result restored FROM that cache has nothing new to cache.
+    snapshot: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "records", tuple(self.records))
@@ -185,7 +189,18 @@ def run_pipeline(
     # exactly as raised -- see the module docstring.
     written = write_workbook(report, target, raw_records=records)
 
-    return RunResult(report=report, records=records, output_path=written)
+    # Carried back so the window can cache this run and rebuild it on next
+    # launch. Kept as plain inputs, not a finished report: rebuilding through
+    # build_report means a restored report is what today's code computes rather
+    # than remembered numbers that could disagree with it.
+    snapshot = {
+        "monday": request.monday, "today": request.today,
+        "ledger_rows": rows, "leaves": leaves,
+        "calendar_entries": calendar_entries, "roster": request.roster,
+        "selected": request.selected, "settings": settings, "records": records,
+    }
+    return RunResult(report=report, records=records, output_path=written,
+                     snapshot=snapshot)
 
 
 class PortalWorker(QObject):

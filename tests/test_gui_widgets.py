@@ -120,6 +120,53 @@ def test_toggling_an_undecided_group_still_reaches_the_right_department(qapp):
     assert state.selected == {"M.Remy"}
 
 
+def test_toggling_a_department_does_not_destroy_the_item_mid_signal(qapp):
+    """`refresh()` calls `tree.clear()`. Reached from `itemChanged` -- which Qt
+    emits from the middle of QTreeWidgetItem::setData -- that deletes the very
+    item Qt goes on using after the handler returns.
+
+    A use-after-free on the ordinary click path: it crashed roughly half of all
+    full-suite runs with an access violation at a moving crash site, and reading
+    freed memory happens to succeed often enough that it looked like flakiness.
+    Reading the item back afterwards is the deterministic form of the same bug.
+    """
+    state = _two_departments()
+    tree = SelectionTree()
+    tree.set_state(state)
+    node = _dept_node(tree, "SQA")
+
+    node.setCheckState(0, Qt.CheckState.Unchecked)
+
+    assert node.text(0) == "SQA", "the toggled item must survive its own signal"
+    assert node.checkState(0) == Qt.CheckState.Unchecked
+    assert state.selected == {"moretti"}
+
+
+def test_toggling_a_member_does_not_destroy_the_item_mid_signal(qapp):
+    state = _two_departments()
+    tree = SelectionTree()
+    tree.set_state(state)
+    child = _dept_node(tree, "SQA").child(0)
+
+    child.setCheckState(0, Qt.CheckState.Unchecked)
+
+    assert child.text(0).startswith("a"), "the toggled child must survive too"
+    assert _dept_node(tree, "SQA").checkState(0) == Qt.CheckState.PartiallyChecked
+
+
+def test_a_toggle_keeps_the_tree_structure_it_started_with(qapp):
+    """The in-place resync must still show every department and member: a
+    selection change alters who is checked, never who is listed."""
+    state = _two_departments()
+    tree = SelectionTree()
+    tree.set_state(state)
+
+    _dept_node(tree, "SQA").setCheckState(0, Qt.CheckState.Unchecked)
+
+    assert _top_labels(tree) == ["Development", "SQA"]
+    assert _dept_node(tree, "SQA").childCount() == 2
+
+
 # ---------------------------------------------------------------- RosterEditor
 
 def test_undecided_members_sort_to_the_top(qapp):
@@ -467,9 +514,18 @@ def test_a_completed_run_writes_a_real_workbook(qapp, monkeypatch, tmp_path):
 
 
 def test_the_progress_bar_advances_during_a_run(qapp, monkeypatch, tmp_path):
+    """Reaching the maximum is deliberately no longer the contract: the bar is
+    hidden once the run finishes, so there is no end state to pin at 100%. What
+    still matters is that it moved, and only forwards, while work was happening.
+    """
     win = _window_with_fetcher(monkeypatch, tmp_path)
+    seen: list[int] = []
+    win.progress.valueChanged.connect(seen.append)
+
     win.run_synchronously()
-    assert win.progress.value() == win.progress.maximum()
+
+    assert seen, "the bar never moved during the run"
+    assert seen == sorted(seen), f"the bar went backwards: {seen}"
 
 
 def test_the_logo_label_hugs_its_pixmap_leaving_no_dead_space(qapp, monkeypatch, tmp_path):
@@ -812,10 +868,20 @@ def test_the_panel_states_the_logged_on_constraint(qapp):
     assert "logged-out" in LOGGED_ON_NOTE or "signed in" in LOGGED_ON_NOTE
 
 
-def test_the_email_tab_is_present_and_save_pdf_starts_disabled(qapp, monkeypatch, tmp_path):
+def test_the_email_tab_is_a_top_level_tab_and_actually_visible(qapp, monkeypatch, tmp_path):
+    """It used to be the 4th tab in the 340px-wide left pane, whose tab bar needs
+    360px -- so it was rendered clipped off the edge and the user never saw it."""
     win = _window(monkeypatch, tmp_path)
-    tabs = [win.tabs.tabText(i) for i in range(win.tabs.count())]
-    assert "Email" in tabs
+    win.show()
+    qapp.processEvents()
+
+    top = [win.top_tabs.tabText(i) for i in range(win.top_tabs.count())]
+    assert top[:2] == ["Home", "Email"]
+
+    bar = win.top_tabs.tabBar()
+    email_rect = bar.tabRect(1)
+    assert email_rect.right() <= bar.width(),         f"the Email tab is clipped: right={email_rect.right()} bar={bar.width()}"
+
     assert not win.save_pdf_action.isEnabled()
     assert not win.email_action.isEnabled()
 
@@ -826,3 +892,269 @@ def test_a_completed_run_enables_save_pdf_and_email(qapp, monkeypatch, tmp_path)
     assert win.save_pdf_action.isEnabled()
     assert win.email_action.isEnabled()
     assert win.email_panel.send_button.isEnabled()
+
+
+# --- Home / Email structure, pop-out tables, last-run memory ---------------
+
+def test_home_and_email_cannot_be_closed(qapp, monkeypatch, tmp_path):
+    """Only popped-out tables get a close box. Closing Home would leave the app
+    with no way back to the report."""
+    from PySide6.QtWidgets import QTabBar
+
+    win = _window(monkeypatch, tmp_path)
+    bar = win.top_tabs.tabBar()
+    for index in (0, 1):
+        assert bar.tabButton(index, QTabBar.ButtonPosition.RightSide) is None
+
+
+def test_save_and_email_are_real_buttons_not_only_menu_items(qapp, monkeypatch, tmp_path):
+    """The File menu was the only route to Save and Email, which is not something
+    anyone finds."""
+    win = _window(monkeypatch, tmp_path)
+    for button in (win.run_button, win.save_button, win.save_pdf_button,
+                   win.email_button):
+        assert button.text()
+    assert not win.save_button.isEnabled()          # until a report exists
+
+
+def test_a_completed_run_enables_the_toolbar_and_the_popouts(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    for button in (win.save_button, win.save_pdf_button, win.email_button,
+                   win.popout_members, win.popout_departments,
+                   win.popout_deviations):
+        assert button.isEnabled(), button.text()
+
+
+def test_a_table_can_be_opened_in_its_own_tab(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    before = win.top_tabs.count()
+
+    index = win.open_table_tab("members")
+
+    assert win.top_tabs.count() == before + 1
+    assert win.top_tabs.currentIndex() == index
+    assert "Members" in win.top_tabs.tabText(index)
+
+
+def test_opening_the_same_table_twice_focuses_the_existing_tab(qapp, monkeypatch, tmp_path):
+    """Otherwise clicking twice silently piles up duplicate tabs."""
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    first = win.open_table_tab("departments")
+    count = win.top_tabs.count()
+
+    second = win.open_table_tab("departments")
+
+    assert second == first
+    assert win.top_tabs.count() == count
+
+
+def test_a_popped_out_table_can_be_closed_and_reopened(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    index = win.open_table_tab("deviations")
+    win._on_top_tab_close(index)
+    qapp.processEvents()
+    assert win.top_tabs.count() == 2                # Home + Email
+
+    reopened = win.open_table_tab("deviations")
+    assert reopened is not None
+
+
+def test_no_table_tab_opens_before_a_report_exists(qapp, monkeypatch, tmp_path):
+    """An empty popped-out table would look like a broken feature."""
+    win = _window(monkeypatch, tmp_path)
+    assert win.open_table_tab("members") is None
+    assert win.top_tabs.count() == 2
+
+
+def test_the_deviations_tab_shows_every_deviation(qapp, monkeypatch, tmp_path):
+    from wtr.core.model import Deviation
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    win._result.report.deviations.extend(
+        Deviation("synthetic", f"s{i}", "filler") for i in range(30))
+    index = win.open_table_tab("deviations")
+    pane = win.top_tabs.widget(index)
+    assert pane.row_count() == len(win._result.report.deviations)
+
+
+def test_a_popped_out_table_is_repainted_by_the_next_run(qapp, monkeypatch, tmp_path):
+    """An open tab showing last week's numbers beside this week's Home would be
+    worse than no tab at all."""
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    index = win.open_table_tab("members")
+    pane = win.top_tabs.widget(index)
+    assert pane.member_count() > 0
+
+    win.run_synchronously()             # a second run
+    assert pane.member_count() > 0      # still populated, from the new report
+
+
+# --- last-run memory ------------------------------------------------------
+
+def test_a_run_is_cached_and_restored_on_the_next_launch(qapp, monkeypatch, tmp_path):
+    """Reopening the app should show the last report without a portal pull."""
+    from wtr.store.last_run import cache_path
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    assert cache_path().is_file(), "the run should have been cached"
+    expected = win.preview.member_count()
+
+    from wtr.gui.main_window import MainWindow
+    fresh = MainWindow()
+    assert fresh.preview.member_count() == expected
+    assert fresh.save_button.isEnabled(), "a restored report must be saveable"
+    assert "last report pulled" in fresh.log_text().lower()
+
+
+def test_a_corrupt_cache_is_ignored_and_the_app_still_opens(qapp, monkeypatch, tmp_path):
+    """The cache is a convenience. Its only failure cost is pressing Run."""
+    from pathlib import Path as _P
+
+    from wtr.store.last_run import cache_path
+
+    # Patch home BEFORE asking for cache_path(): unpatched it resolves to the
+    # real ~/.contoso/, and this test would overwrite the user's own cache.
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    path = cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not gzip at all")
+
+    win = _window(monkeypatch, tmp_path)
+    assert win.preview.member_count() == 0
+    assert not win.save_button.isEnabled()
+
+
+# --- progress bar lifecycle, table slack, email pane order -----------------
+
+def test_the_progress_bar_is_hidden_until_a_run_starts(qapp, monkeypatch, tmp_path):
+    """A full orange bar reading 100% is the loudest thing on screen and says
+    nothing -- worst of all on a launch that restored a cached report, where it
+    would claim a run that never happened this session."""
+    win = _window(monkeypatch, tmp_path)
+    assert not win.progress.isVisible()
+
+
+def test_the_progress_bar_is_gone_again_once_the_run_finishes(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    assert not win.progress.isVisible()
+    assert "Done." in win.log_text()
+
+
+def test_the_progress_bar_is_gone_after_a_failed_run(qapp, monkeypatch, tmp_path):
+    """Left part-filled it reads as a run still in flight."""
+    def boom(settings, monday, today):
+        raise RuntimeError("portal unreachable")
+
+    win = _window_with_fetcher(monkeypatch, tmp_path, fetcher=boom)
+    win.run_synchronously()
+    assert not win.progress.isVisible()
+
+
+def test_the_slack_column_keeps_its_declared_width_when_space_is_tight(qapp):
+    """Qt's Stretch mode shrank "Department" to ~80px at a 1400px window and its
+    own header rendered as "partme"."""
+    from wtr.gui.preview import MEMBER_COLUMNS, PreviewPane
+
+    pane = PreviewPane()
+    pane.resize(600, 400)                       # narrower than the columns need
+    pane.show()
+    qapp.processEvents()
+    slack = [name for name, _ in MEMBER_COLUMNS].index("Department")
+    declared = MEMBER_COLUMNS[slack][1]
+    assert pane.members.columnWidth(slack) >= declared
+
+
+def test_a_wide_window_gives_the_spare_width_to_the_content_column(qapp):
+    from wtr.gui.preview import MEMBER_COLUMNS, PreviewPane
+
+    pane = PreviewPane()
+    pane.resize(2400, 400)
+    pane.show()
+    qapp.processEvents()
+    slack = [name for name, _ in MEMBER_COLUMNS].index("Department")
+    assert pane.members.columnWidth(slack) > MEMBER_COLUMNS[slack][1]
+
+
+def test_a_hand_resized_column_is_not_overwritten_by_the_next_window_resize(qapp):
+    """This pane exists to let the user size columns comfortably; a resize handler
+    that undoes their drag would defeat the whole feature."""
+    from wtr.gui.preview import MEMBER_COLUMNS, PreviewPane
+
+    pane = PreviewPane()
+    pane.resize(1200, 400)
+    pane.show()
+    qapp.processEvents()
+    slack = [name for name, _ in MEMBER_COLUMNS].index("Department")
+
+    pane.members.setColumnWidth(slack, 420)     # the user drags it
+    pane.resize(1600, 400)
+    qapp.processEvents()
+
+    assert pane.members.columnWidth(slack) == 420
+
+
+def test_the_recipient_hint_sits_under_the_field_it_describes(qapp):
+    """Below "Subject" it read as advice about subject lines."""
+    from PySide6.QtWidgets import QFormLayout, QLabel
+
+    from wtr.gui.email_panel import EmailPanel
+
+    panel = EmailPanel()
+    form = panel.recipients.parentWidget().layout()
+    assert isinstance(form, QFormLayout)
+    rows = {}
+    for row in range(form.rowCount()):
+        field = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
+        if field is not None and field.widget() is not None:
+            rows[row] = field.widget()
+    recipients_row = next(r for r, w in rows.items() if w is panel.recipients)
+    subject_row = next(r for r, w in rows.items() if w is panel.subject)
+    hint_row = next(r for r, w in rows.items()
+                    if isinstance(w, QLabel) and "One address per line" in w.text())
+    assert recipients_row < hint_row < subject_row
+
+
+def test_a_popped_out_tab_keeps_a_visible_close_button_when_focused(qapp, monkeypatch, tmp_path):
+    """Qt's own close button exists and reports visible on the selected tab but
+    draws no icon there, so focusing a table removed its only way of closing."""
+    from PySide6.QtWidgets import QPushButton, QTabBar
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    index = win.open_table_tab("members")
+    assert win.top_tabs.currentIndex() == index      # focused
+
+    button = win.top_tabs.tabBar().tabButton(index, QTabBar.ButtonPosition.RightSide)
+    assert isinstance(button, QPushButton), "we paint this one ourselves"
+    assert button.text(), "an empty button is the invisible-icon bug again"
+
+
+def test_the_close_button_closes_its_own_tab_after_an_earlier_one_is_removed(qapp, monkeypatch, tmp_path):
+    """It closes by widget identity: indices shift the moment an earlier tab goes,
+    and a captured index would close somebody else's tab."""
+    from PySide6.QtWidgets import QTabBar
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    win.run_synchronously()
+    first = win.open_table_tab("members")
+    second = win.open_table_tab("departments")
+    departments = win.top_tabs.widget(second)
+
+    win._on_top_tab_close(first)                     # the earlier tab goes
+    qapp.processEvents()
+
+    button = win.top_tabs.tabBar().tabButton(
+        win.top_tabs.indexOf(departments), QTabBar.ButtonPosition.RightSide)
+    button.click()
+    qapp.processEvents()
+
+    assert win.top_tabs.indexOf(departments) == -1, "it closed the wrong tab"
+    assert win.top_tabs.count() == 2                 # Home + Email

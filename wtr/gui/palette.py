@@ -20,6 +20,11 @@ _ARGB_RE = re.compile(r"^[0-9A-Fa-f]{8}$")
 WARM = "#de9b6f"
 # A near-white header so the logo's dark navy ink has something to read against.
 HEADER_BG = "#f7f8fb"
+# Neutrals. There is nothing in the workbook's palette to derive a border grey
+# from -- the workbook draws no borders -- so these are values, like WARM.
+BORDER = "#d4d8e4"
+SURFACE = "#eceef5"
+MUTED = "#5a6070"
 
 
 def css_hex(argb: str) -> str:
@@ -138,5 +143,178 @@ def stylesheet() -> str:
         background-color: {RED_FLAG_BG};
         color: {RED_FLAG_FG};
         font-weight: bold;
+    }}
+
+    /* ---------------------------------------------------------------- tabs
+       Every rule below exists because `QMainWindow, QWidget` above also
+       matches QTabBar, QLineEdit, QTreeWidget and the rest -- setting any
+       property on them hands their painting to Qt's stylesheet engine, which
+       then draws the sub-controls this sheet does not describe as plain
+       rectangles. Measured on the real Windows platform: **only the selected
+       tab was painted at all** (a grey #a6a6a6 pill) and every unselected tab
+       rendered as blank white. That is what "I don't see the email tab" was --
+       and on the Email tab, Home was invisible, leaving no way back. */
+    QTabWidget::pane {{
+        border: none;
+        top: -1px;
+    }}
+    QTabBar {{
+        qproperty-drawBase: 0;
+    }}
+    QTabBar::tab {{
+        background-color: transparent;
+        color: {MUTED};
+        font-weight: bold;
+        padding: 8px 18px;
+        margin-right: 2px;
+        border: none;
+        /* A transparent underline of the same width as the selected one, so
+           selecting a tab never shifts the row's height. */
+        border-bottom: 3px solid transparent;
+    }}
+    QTabBar::tab:selected {{
+        color: {BRAND_DEEP};
+        border-bottom: 3px solid {BRAND};
+    }}
+    QTabBar::tab:hover:!selected {{
+        color: {BRAND_DEEP};
+        background-color: {SURFACE};
+    }}
+
+    /* --------------------------------------------------------------- inputs */
+    QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox,
+    QDoubleSpinBox, QTimeEdit, QDateEdit {{
+        background-color: #ffffff;
+        border: 1px solid {BORDER};
+        border-radius: 4px;
+        padding: 5px 8px;
+        selection-background-color: {BRAND};
+        selection-color: #ffffff;
+    }}
+    QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus,
+    QSpinBox:focus, QDoubleSpinBox:focus, QTimeEdit:focus, QDateEdit:focus {{
+        border: 1px solid {BRAND};
+    }}
+    QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled,
+    QDoubleSpinBox:disabled, QTimeEdit:disabled {{
+        background-color: {SURFACE};
+        color: {MUTED};
+    }}
+    QComboBox::drop-down {{
+        border: none;
+        width: 22px;
+    }}
+
+    /* ------------------------------------------------------- lists & tables */
+    QTreeWidget, QTreeView, QTableWidget, QTableView, QListWidget {{
+        border: 1px solid {BORDER};
+        border-radius: 4px;
+        gridline-color: {BORDER};
+    }}
+    QTreeView::item, QTableView::item {{
+        padding: 3px;
+    }}
+    QTreeView::item:selected, QTableView::item:selected {{
+        background-color: {SURFACE};
+        color: #1a1a1a;
+    }}
+    /* Filled square = in the report, empty = out, WARM = some of the
+       department. Without an explicit rule these render as a bare glyph with no
+       box, which reads as decoration rather than a control. */
+    QTreeView::indicator {{
+        width: 14px;
+        height: 14px;
+        border: 1px solid #9aa0b5;
+        border-radius: 3px;
+        background-color: #ffffff;
+    }}
+    QTreeView::indicator:checked {{
+        background-color: {BRAND_DEEP};
+        border-color: {BRAND_DEEP};
+    }}
+    QTreeView::indicator:indeterminate {{
+        background-color: {WARM};
+        border-color: {WARM};
+    }}
+
+    /* -------------------------------------------------------------- grouping */
+    QGroupBox {{
+        border: 1px solid {BORDER};
+        border-radius: 4px;
+        margin-top: 10px;
+        padding: 10px 8px 8px 8px;
+        font-weight: bold;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        subcontrol-position: top left;
+        left: 8px;
+        padding: 0 4px;
+        color: {BRAND_DEEP};
+    }}
+
+    QMenuBar {{
+        background-color: {HEADER_BG};
+        border-bottom: 1px solid {BORDER};
+    }}
+    QMenuBar::item:selected {{
+        background-color: {SURFACE};
+    }}
+    QSplitter::handle {{
+        background-color: {BORDER};
+    }}
+    QSplitter::handle:horizontal {{
+        width: 4px;
+    }}
+
+    /* Same reason as the tabs: these are QWidgets, so the rule at the top of the
+       sheet already claimed them, and what was left was the unstyled default --
+       a wide hatched trough with stepper arrows, next to controls that had all
+       been restyled. The tables scroll horizontally by design when the columns do
+       not fit, so this is not a rare sight. */
+    /* Our own tab close button (see MainWindow._install_close_button): small and
+       quiet until hovered, then the red it actually is. */
+    QPushButton#tabClose {{
+        background-color: transparent;
+        color: {MUTED};
+        font-weight: bold;
+        padding: 0;
+        border-radius: 9px;
+    }}
+    QPushButton#tabClose:hover {{
+        background-color: {RED_FLAG_BG};
+        color: {RED_FLAG_FG};
+    }}
+
+    QScrollBar:vertical, QScrollBar:horizontal {{
+        background-color: {SURFACE};
+        border: none;
+        border-radius: 6px;
+    }}
+    QScrollBar:vertical {{
+        width: 12px;
+        margin: 0;
+    }}
+    QScrollBar:horizontal {{
+        height: 12px;
+        margin: 0;
+    }}
+    QScrollBar::handle {{
+        background-color: #b9c0d4;
+        border-radius: 6px;
+        min-width: 28px;
+        min-height: 28px;
+    }}
+    QScrollBar::handle:hover {{
+        background-color: {BRAND};
+    }}
+    /* No stepper buttons and no page-region fill: both are what made the default
+       bar look like a Windows 95 control. */
+    QScrollBar::add-line, QScrollBar::sub-line {{
+        width: 0;
+        height: 0;
+    }}
+    QScrollBar::add-page, QScrollBar::sub-page {{
+        background: transparent;
     }}
     """

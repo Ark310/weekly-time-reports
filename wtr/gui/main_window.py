@@ -23,7 +23,7 @@ from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (
     QDateEdit, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSplitter,
-    QTabWidget, QVBoxLayout, QWidget,
+    QTabBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from wtr import __version__
@@ -49,6 +49,11 @@ WINDOW_TITLE = "Contoso — Weekly Time Ledger"
 HEADER_TEXT = "Weekly Time Ledger"
 LOGO_HEIGHT = 34            # the supplied logo is 298x70; scale by height
 
+# Which side of a tab carries its close button. Qt puts it on the right on
+# Windows; asking for the enum rather than hard-coding 1 keeps this correct if
+# the style ever differs.
+_CLOSE_SIDE = QTabBar.ButtonPosition.RightSide
+
 
 class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None, *, fetcher=None) -> None:
@@ -63,6 +68,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(palette.stylesheet())
 
         self._result = None
+        self._table_tabs: dict[str, QWidget] = {}
         self._thread: QThread | None = None
         self._worker: PortalWorker | None = None
         self._config = load_config()
@@ -80,6 +86,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self.set_week(resolve_monday(None, date.today()))
+        self._restore_last_run()
         if self._roster_error:
             self._log(f"Roster file unreadable: {self._roster_error}")
             QMessageBox.warning(self, "Roster file unreadable", self._roster_error)
@@ -132,8 +139,20 @@ class MainWindow(QMainWindow):
         self.last_week_button.clicked.connect(
             lambda: self.set_week(resolve_monday(None, date.today())))
         self.window_label = QLabel()
-        self.run_button = QPushButton("Run")
+        self.run_button = QPushButton("Run report")
+        self.run_button.setObjectName("primaryButton")
         self.run_button.clicked.connect(self.start_run)
+
+        # Real buttons, not just menu items: the File menu was the only route to
+        # Save and Email, which is not something anyone finds.
+        self.save_button = QPushButton("Save Excel")
+        self.save_button.clicked.connect(self.save_workbook)
+        self.save_pdf_button = QPushButton("Save PDF")
+        self.save_pdf_button.clicked.connect(self.save_pdf)
+        self.email_button = QPushButton("Email report")
+        self.email_button.clicked.connect(self.email_report)
+        for button in (self.save_button, self.save_pdf_button, self.email_button):
+            button.setEnabled(False)
 
         controls = QHBoxLayout()
         controls.addWidget(QLabel("Week:"))
@@ -141,6 +160,9 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.last_week_button)
         controls.addWidget(self.window_label, 1)
         controls.addWidget(self.run_button)
+        controls.addWidget(self.save_button)
+        controls.addWidget(self.save_pdf_button)
+        controls.addWidget(self.email_button)
 
         self.selection_tree = SelectionTree()
         self.roster_editor = RosterEditor()
@@ -155,6 +177,34 @@ class MainWindow(QMainWindow):
         self.results.addTab(self.preview, "Members")
         self.results.addTab(self.departments, "Departments")
 
+        # Pop a table into its own full-window tab. The results pane shares width
+        # with the config panes, so a wide table is cramped there however much it
+        # is resized -- this gives the whole window over to one table.
+        self.popout_members = QPushButton("Open Members in a tab")
+        self.popout_departments = QPushButton("Open Departments in a tab")
+        self.popout_deviations = QPushButton("Open Deviations in a tab")
+        self.popout_members.clicked.connect(lambda: self.open_table_tab("members"))
+        self.popout_departments.clicked.connect(
+            lambda: self.open_table_tab("departments"))
+        self.popout_deviations.clicked.connect(
+            lambda: self.open_table_tab("deviations"))
+        for button in (self.popout_members, self.popout_departments,
+                       self.popout_deviations):
+            button.setEnabled(False)
+
+        popouts = QHBoxLayout()
+        popouts.addWidget(QLabel("Focus a table:"))
+        popouts.addWidget(self.popout_members)
+        popouts.addWidget(self.popout_departments)
+        popouts.addWidget(self.popout_deviations)
+        popouts.addStretch(1)
+
+        results_holder = QWidget()
+        results_layout = QVBoxLayout(results_holder)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.addLayout(popouts)
+        results_layout.addWidget(self.results, 1)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(self.selection_tree, "People")
         self.tabs.addTab(self.roster_editor, "Roster")
@@ -164,12 +214,16 @@ class MainWindow(QMainWindow):
         self.email_panel.send_requested.connect(self.email_report)
 
         self.tabs.addTab(self.rules_panel, "Rules")
-        self.tabs.addTab(self.email_panel, "Email")
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 4)
+        # Hidden while idle. A full orange bar reading "100%" spanning the window
+        # is the most prominent thing on screen and says nothing -- and on a fresh
+        # launch that restored a cached report, a 100% bar for a run that never
+        # happened in this session is actively misleading.
+        self.progress.setVisible(False)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         left = QWidget()
@@ -177,13 +231,13 @@ class MainWindow(QMainWindow):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(self.tabs)
         split.addWidget(left)
-        split.addWidget(self.results)
+        split.addWidget(results_holder)
         split.setStretchFactor(1, 3)
         # Neither side may be dragged shut: a collapsed results pane hides the
         # report, a collapsed left pane hides who is in it.
         split.setChildrenCollapsible(False)
         left.setMinimumWidth(280)
-        self.results.setMinimumWidth(420)
+        results_holder.setMinimumWidth(420)
         # Explicit initial proportions. setChildrenCollapsible(False) stops a DRAG
         # from closing a pane but does not govern the first layout, and without
         # this one pane came back zero-width at the window's minimum size -- the
@@ -191,13 +245,32 @@ class MainWindow(QMainWindow):
         split.setSizes([340, 900])
         self.main_splitter = split
 
+        home = QWidget()
+        home_layout = QVBoxLayout(home)
+        home_layout.setContentsMargins(0, 0, 0, 0)
+        home_layout.addLayout(controls)
+        home_layout.addWidget(split, 1)
+        home_layout.addWidget(self.progress)
+        home_layout.addWidget(self.log)
+
+        # Top level: Home holds everything, Email is its own tab so it cannot be
+        # clipped off the end of a narrow tab bar the way it was, and popped-out
+        # tables are appended here as closable tabs.
+        self.top_tabs = QTabWidget()
+        self.top_tabs.setDocumentMode(True)
+        self.top_tabs.setTabsClosable(True)
+        self.top_tabs.tabCloseRequested.connect(self._on_top_tab_close)
+        self.top_tabs.addTab(home, "Home")
+        self.top_tabs.addTab(self.email_panel, "Email")
+        for index in (0, 1):
+            # Home and Email are permanent; only popped-out tables get a close box.
+            self.top_tabs.tabBar().setTabButton(index, _CLOSE_SIDE, None)
+
         central = QWidget()
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(header)
-        layout.addLayout(controls)
-        layout.addWidget(split, 1)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.log)
+        layout.addWidget(self.top_tabs, 1)
         self.setCentralWidget(central)
 
         # Below this the date controls and Run button start clipping into
@@ -271,6 +344,8 @@ class MainWindow(QMainWindow):
         monday = request.monday
 
         self.run_button.setEnabled(False)
+        self.progress.setValue(0)
+        self.progress.setVisible(True)
         self._log(f"Starting run for {week_label(week_window(monday))}")
 
         self._thread = QThread(self)
@@ -299,6 +374,145 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._on_failed)
         worker.run()
 
+    # -------------------------------------------------------- last-run memory
+
+    def _cache_run(self, result) -> None:
+        """Remember this run so the next launch opens on it.
+
+        A cache failure must never break a successful run -- the report is already
+        written and on screen by this point -- so it is logged, not raised.
+        """
+        if getattr(result, "snapshot", None) is None:
+            return
+        from wtr.store.last_run import save_snapshot
+
+        try:
+            save_snapshot(**result.snapshot)
+        except Exception as exc:                   # noqa: BLE001 - convenience only
+            self._log(f"Could not cache this run: {type(exc).__name__}: {exc}")
+
+    def _restore_last_run(self) -> None:
+        """Show the last pulled report, if one was cached.
+
+        Rebuilt through build_report from the stored inputs, so what is shown is
+        what today's code computes from that week's data. Any failure is silent
+        beyond a log line: the only cost is that the user presses Run.
+        """
+        from wtr.gui.worker import RunResult
+        from wtr.store.last_run import load_snapshot, rebuild
+
+        payload = load_snapshot()
+        if payload is None:
+            return
+        try:
+            report, records, monday, saved_at = rebuild(payload)
+        except Exception as exc:                   # noqa: BLE001 - cache is optional
+            self._log(f"Ignoring the cached report: {type(exc).__name__}: {exc}")
+            return
+
+        self.set_week(monday)
+        self._result = RunResult(report=report, records=records,
+                                 output_path=Path(), snapshot=None)
+        self.preview.show_report(report)
+        self.departments.show_report(report)
+        for action in (self.save_action, self.save_pdf_action, self.email_action):
+            action.setEnabled(True)
+        for button in (self.save_button, self.save_pdf_button, self.email_button,
+                       self.popout_members, self.popout_departments,
+                       self.popout_deviations):
+            button.setEnabled(True)
+        self.email_panel.set_report_available(True)
+        self._log(f"Showing the last report pulled ({saved_at}). "
+                  f"Press Run report to refresh it from the portal.")
+
+    # ------------------------------------------------------------ table tabs
+
+    def open_table_tab(self, which: str) -> int | None:
+        """Open one table in its own full-window tab, and focus it.
+
+        Builds a FRESH pane over the same report rather than moving the existing
+        widget out of Home -- moving it would leave a hole where the table was, and
+        the next run would have to know which of two places to repaint.
+        """
+        if self._result is None:
+            return None
+        existing = self._table_tabs.get(which)
+        if existing is not None:
+            index = self.top_tabs.indexOf(existing)
+            if index >= 0:
+                self.top_tabs.setCurrentIndex(index)
+                return index
+
+        report = self._result.report
+        if which == "members":
+            from wtr.gui.preview import PreviewPane
+            pane = PreviewPane()
+            pane.set_state(self.state)
+            pane.show_report(report)
+            title = "Members"
+        elif which == "departments":
+            from wtr.gui.departments import DepartmentsPane
+            pane = DepartmentsPane()
+            pane.show_report(report)
+            title = "Departments"
+        elif which == "deviations":
+            pane = _DeviationsPane()
+            pane.show_report(report)
+            title = f"Deviations ({len(report.deviations)})"
+        else:
+            raise ValueError(f"unknown table {which!r}")
+
+        index = self.top_tabs.addTab(pane, title)
+        self._table_tabs[which] = pane
+        self._install_close_button(index, pane)
+        self.top_tabs.setCurrentIndex(index)
+        return index
+
+    def _install_close_button(self, index: int, pane: QWidget) -> None:
+        """Replace Qt's own close button with one we paint.
+
+        Measured: the stock button exists and reports visible on the selected tab,
+        but its icon is not drawn there -- so focusing a popped-out table made its
+        only way of closing disappear. Owning the button also means it picks up this
+        app's styling instead of the platform's.
+
+        Closes by widget identity rather than by the index captured here: indices
+        shift as soon as any earlier tab is closed, and a stale index would close
+        somebody else's tab.
+        """
+        button = QPushButton("✕")
+        button.setObjectName("tabClose")
+        button.setFixedSize(18, 18)
+        button.setToolTip("Close this tab")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(lambda: self._close_tab_for(pane))
+        self.top_tabs.tabBar().setTabButton(index, _CLOSE_SIDE, button)
+
+    def _close_tab_for(self, pane: QWidget) -> None:
+        index = self.top_tabs.indexOf(pane)
+        if index >= 0:
+            self._on_top_tab_close(index)
+
+    def _on_top_tab_close(self, index: int) -> None:
+        widget = self.top_tabs.widget(index)
+        for key, pane in list(self._table_tabs.items()):
+            if pane is widget:
+                del self._table_tabs[key]
+        self.top_tabs.removeTab(index)
+        widget.deleteLater()
+
+    def _refresh_table_tabs(self) -> None:
+        """Repaint any popped-out table after a new run, so an open tab can never
+        show last week's numbers beside this week's Home."""
+        if self._result is None:
+            return
+        for key, pane in list(self._table_tabs.items()):
+            pane.show_report(self._result.report)
+            index = self.top_tabs.indexOf(pane)
+            if index >= 0 and key == "deviations":
+                self.top_tabs.setTabText(
+                    index, f"Deviations ({len(self._result.report.deviations)})")
+
     def _build_request(self) -> RunRequest:
         """RunRequest.settings is the CONFIG DICT, not the Settings dataclass.
 
@@ -326,10 +540,12 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, result) -> None:
         self._result = result
-        # The pipeline's last progress emission is "Writing the workbook", which
-        # arrives before the write completes, so the bar would otherwise sit one
-        # step short forever and read as an unfinished run.
-        self.progress.setValue(self.progress.maximum())
+        # Gone, not left at 100%. The pipeline's last progress emission is
+        # "Writing the workbook", which arrives before the write completes, so the
+        # bar would otherwise sit one step short forever and read as an unfinished
+        # run; hiding it says "finished" without a bar that has to be interpreted.
+        # The log's "Done." line carries the outcome.
+        self.progress.setVisible(False)
         self.preview.show_report(result.report)
         self.departments.show_report(result.report)
         # All three together: enabling only some of them left the File-menu
@@ -337,7 +553,13 @@ class MainWindow(QMainWindow):
         # which reads as a broken menu.
         for action in (self.save_action, self.save_pdf_action, self.email_action):
             action.setEnabled(True)
+        for button in (self.save_button, self.save_pdf_button, self.email_button,
+                       self.popout_members, self.popout_departments,
+                       self.popout_deviations):
+            button.setEnabled(True)
         self.email_panel.set_report_available(True)
+        self._refresh_table_tabs()
+        self._cache_run(result)
         self.run_button.setEnabled(True)
         self._log(f"Done. {len(result.report.deviations)} deviation(s) — review "
                   f"them before saving.")
@@ -345,6 +567,9 @@ class MainWindow(QMainWindow):
 
     def _on_failed(self, message: str) -> None:
         self.run_button.setEnabled(True)
+        # A part-filled bar left behind after a failure reads as a run still in
+        # flight; the dialog and the log say what happened.
+        self.progress.setVisible(False)
         self._log(f"Run failed: {message}")
         QMessageBox.critical(self, "Run failed", message)
         self._stop_thread()
@@ -471,3 +696,55 @@ class MainWindow(QMainWindow):
         """The log is copy/saveable, so it carries step names only — never a
         credential, which could otherwise be pasted into a ticket."""
         self.log.appendPlainText(message)
+
+
+class _DeviationsPane(QWidget):
+    """Deviations alone, filling the window.
+
+    Exists because the deviation list is the widest table in the app -- a detail
+    column of full sentences -- and it is the one the operator most needs to read
+    properly before trusting a report.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from PySide6.QtWidgets import (
+            QAbstractItemView, QHeaderView, QTableWidget,
+        )
+
+        self.heading = QLabel("No report yet.")
+        self.heading.setObjectName("previewHeading")
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Kind", "Subject", "Detail"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(True)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 230)
+        self.table.setColumnWidth(1, 260)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.heading)
+        layout.addWidget(self.table, 1)
+
+    def show_report(self, report) -> None:
+        from PySide6.QtWidgets import QTableWidgetItem
+
+        from wtr.core.calendar import week_label
+
+        deviations = report.deviations
+        self.heading.setText(
+            f"{week_label(report.window)} — {len(deviations)} deviation(s). "
+            f"Everything flagged is listed; nothing is truncated.")
+        self.table.setRowCount(len(deviations))
+        for row, deviation in enumerate(deviations):
+            for column, text in enumerate(
+                    (deviation.kind, deviation.subject, deviation.detail)):
+                self.table.setItem(row, column, QTableWidgetItem(text))
+        self.table.resizeRowsToContents()
+
+    def row_count(self) -> int:
+        return self.table.rowCount()

@@ -155,3 +155,79 @@ def test_the_header_title_does_not_repeat_the_logo_wordmark():
 
     assert "Contoso" not in HEADER_TEXT
     assert "Contoso" in WINDOW_TITLE
+
+
+# --- the widgets the global QWidget rule hijacks ---------------------------
+
+def test_unselected_tabs_are_given_a_visible_colour():
+    """The bug this guards is measured, not theoretical.
+
+    `QMainWindow, QWidget { background-color: ... }` also matches QTabBar, which
+    hands tab painting to Qt's stylesheet engine. With no `QTabBar::tab` rule,
+    the real Windows platform painted **only the selected tab** -- a grey pill --
+    and every unselected tab as blank white. On the Email tab that left Home
+    invisible and no way back to the report.
+    """
+    from wtr.gui.palette import MUTED, stylesheet
+
+    css = stylesheet()
+    unselected = _rule(css, "QTabBar::tab")
+    assert f"color: {MUTED}" in unselected, "an unselected tab needs a text colour"
+
+
+def test_the_selected_tab_is_distinguishable_from_the_others():
+    from wtr.gui.palette import BRAND, BRAND_DEEP, stylesheet
+
+    selected = _rule(stylesheet(), "QTabBar::tab:selected")
+    assert f"color: {BRAND_DEEP}" in selected
+    assert f"border-bottom: 3px solid {BRAND}" in selected
+
+
+def test_selecting_a_tab_cannot_change_the_row_height():
+    """The unselected underline is transparent rather than absent, so the tab row
+    does not jump by 3px every time a different tab is clicked."""
+    from wtr.gui.palette import stylesheet
+
+    assert "border-bottom: 3px solid transparent" in _rule(stylesheet(), "QTabBar::tab")
+
+
+def test_every_hijacked_input_class_is_styled_back():
+    """Naming them individually: a class left out of this list is a control that
+    silently loses its border and reads as a bare underline."""
+    from wtr.gui.palette import BORDER, stylesheet
+
+    css = stylesheet()
+    for widget in ("QLineEdit", "QPlainTextEdit", "QComboBox", "QSpinBox",
+                   "QTimeEdit"):
+        assert widget in css, f"{widget} keeps the stylesheet engine's blank default"
+    assert BORDER in css
+
+
+def test_the_check_indicators_get_an_actual_box():
+    """Unstyled, a tree check renders as a floating glyph with no box, which reads
+    as decoration rather than something clickable."""
+    from wtr.gui.palette import BRAND_DEEP, WARM, stylesheet
+
+    css = stylesheet()
+    assert "border" in _rule(css, "QTreeView::indicator")
+    assert BRAND_DEEP in _rule(css, "QTreeView::indicator:checked")
+    assert WARM in _rule(css, "QTreeView::indicator:indeterminate"), \
+        "a partly-selected department must be distinguishable from both others"
+
+
+def test_the_neutrals_are_not_secretly_brand_colours_retyped():
+    """Same rule as the rest of this module: no hand-typed copy of a brand hex."""
+    from wtr.gui.palette import BORDER, BRAND, BRAND_DEEP, MUTED, SURFACE
+
+    for neutral in (BORDER, SURFACE, MUTED):
+        assert neutral not in (BRAND, BRAND_DEEP)
+
+
+def test_the_scrollbars_are_styled_too():
+    """The tables scroll horizontally by design when the columns do not fit, so an
+    unstyled default bar is a common sight, not a corner case."""
+    from wtr.gui.palette import stylesheet
+
+    css = stylesheet()
+    assert "QScrollBar::handle" in css
+    assert "QScrollBar::add-line" in css, "the stepper arrows need removing"

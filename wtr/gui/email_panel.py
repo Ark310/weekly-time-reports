@@ -58,14 +58,17 @@ class EmailPanel(QWidget):
         self.subject.setPlaceholderText("leave blank for the default subject")
         self.subject.editingFinished.connect(self._on_changed)
 
-        mail_form = QFormLayout()
-        mail_form.addRow("Send as", self.sender)
-        mail_form.addRow("Recipients", self.recipients)
-        mail_form.addRow("Subject", self.subject)
         hint = QLabel(RECIPIENT_HINT)
         hint.setWordWrap(True)
         hint.setObjectName("headerSubtitle")
+
+        mail_form = QFormLayout()
+        mail_form.addRow("Send as", self.sender)
+        mail_form.addRow("Recipients", self.recipients)
+        # Directly under the field it describes. Below "Subject" it read as advice
+        # about subject lines, which is not what it says.
         mail_form.addRow("", hint)
+        mail_form.addRow("Subject", self.subject)
 
         mail_box = QGroupBox("Email")
         mail_box.setLayout(mail_form)
@@ -105,10 +108,16 @@ class EmailPanel(QWidget):
         self.send_button.setEnabled(False)          # nothing to send until a run
         self.send_button.clicked.connect(self.send_requested.emit)
 
+        # Left-aligned rather than added straight to the column layout: stretched
+        # across a 1400px window the button read as a banner, not something to press.
+        send_row = QHBoxLayout()
+        send_row.addWidget(self.send_button)
+        send_row.addStretch(1)
+
         layout = QVBoxLayout(self)
         layout.addWidget(mail_box)
         layout.addWidget(schedule_box)
-        layout.addWidget(self.send_button)
+        layout.addLayout(send_row)
         layout.addStretch(1)
 
     # ------------------------------------------------------------------ state

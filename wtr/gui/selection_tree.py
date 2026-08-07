@@ -113,8 +113,42 @@ class SelectionTree(QWidget):
                 _department_from_label(item.text(0)), checked)
         elif (username in self._state.selected) != checked:
             self._state.toggle_member(username)
-        self.refresh()                  # re-read, so tri-states stay honest
+        self._resync_check_states()     # re-read, so tri-states stay honest
         self.selection_changed.emit()
+
+    def _resync_check_states(self) -> None:
+        """Re-read every check state from `AppState`, destroying no item.
+
+        Deliberately **not** `refresh()`. This runs inside `itemChanged`, which Qt
+        emits from the middle of `QTreeWidgetItem::setData`, and `refresh()` calls
+        `tree.clear()` — deleting the very item Qt goes on using once the handler
+        returns. That is a use-after-free on the ordinary click path: it crashed
+        about half of all full-suite runs with an access violation at a moving
+        crash site, and reading freed memory succeeds often enough that it read as
+        flakiness rather than a bug.
+
+        Updating in place is also the whole job, not merely the safe version of it:
+        a selection toggle changes who is *checked*, never who is *listed* or which
+        department they sit under, so the tree's structure is invariant here.
+        Rebuilding it was always doing more work than the event called for.
+        """
+        if self._state is None:
+            return
+        self._applying = True
+        try:
+            for i in range(self.tree.topLevelItemCount()):
+                node = self.tree.topLevelItem(i)
+                node.setCheckState(0, _CHECK_STATES[
+                    self._state.department_check_state(
+                        _department_from_label(node.text(0)))])
+                for j in range(node.childCount()):
+                    child = node.child(j)
+                    child.setCheckState(0, _CHECK_STATES[
+                        "checked"
+                        if child.data(0, _USERNAME_ROLE) in self._state.selected
+                        else "unchecked"])
+        finally:
+            self._applying = False
 
 
 _CHECK_STATES = {
