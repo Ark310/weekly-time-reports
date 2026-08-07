@@ -13,6 +13,40 @@ from wtr.core.model import (
 SUNDAY = 6
 
 
+def billable_split(
+    rows: Iterable[LedgerRow],
+    window: Sequence[date],
+    alias_map: Mapping[str, str],
+) -> dict[str, tuple[float, float]]:
+    """Per canonical user, (billable, non-billable) hours inside the window.
+
+    Deliberately a separate function rather than an extra return value from
+    hours_grid: that function's contract is relied on by the CLI, the replay
+    script and ~30 tests, and widening it to carry a split would have been a
+    breaking change for a purely additive feature.
+
+    Resolves aliases exactly as hours_grid does, so `Duarte.Patel` and `A.Patel`
+    land on one person here too -- otherwise their split would disagree with
+    their own Grand Total.
+    """
+    split: dict[str, tuple[float, float]] = {}
+    in_window = set(window)
+    for row in rows:
+        if row.day not in in_window:
+            continue
+        user = alias_map.get(row.user.lower())
+        if user is None:
+            # Unknown users are reported by hours_grid, which sees the same rows.
+            # Flagging again here would double every unknown-user deviation.
+            continue
+        billable, nonbillable = split.get(user, (0.0, 0.0))
+        if row.billable:
+            split[user] = (billable + row.duration, nonbillable)
+        else:
+            split[user] = (billable, nonbillable + row.duration)
+    return split
+
+
 def hours_grid(
     rows: Iterable[LedgerRow],
     window: Sequence[date],

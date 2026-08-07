@@ -63,7 +63,11 @@ def test_rows_from_dicts_tolerates_the_stray_quote_header_variant():
     """Historical exports carried `Client"`; the portal emits clean `Client`. Neither
     is required, and an extra column must not break the read."""
     records = [{'Client"': "ClientA", "UserName": "xavier", "DURATION": "8",
-                "TASK_DATE": "2026-01-27T00:00:00", "Team_Lead": "wynn"}]
+                "TASK_DATE": "2026-01-27T00:00:00", "Team_Lead": "wynn",
+                # Present because the real export always carries it; its absence
+                # is a separate, deliberately-reported condition and is not what
+                # this test is about.
+                "BILLABLE": "YES"}]
     rows, devs = rows_from_dicts(records)
     assert devs == []
     assert rows[0].user == "xavier" and rows[0].duration == pytest.approx(8.0)
@@ -82,3 +86,61 @@ def test_rows_from_dicts_flags_an_empty_export_instead_of_going_silent():
     assert rows == []
     assert len(devs) == 1
     assert devs[0].kind == "empty_export"
+
+
+# --- billable ------------------------------------------------------------
+
+def _billable_rec(**kw):
+    rec = {"UserName": "a", "DURATION": "4.0", "TASK_DATE": "2026-01-26T00:00:00",
+           "BILLABLE": "YES"}
+    rec.update(kw)
+    return rec
+
+
+def test_billable_yes_and_no_are_parsed_case_insensitively():
+    """Observed values on a real 38,659-row export are exactly YES and NO."""
+    rows, devs = rows_from_dicts([_billable_rec(BILLABLE="YES"),
+                                  _billable_rec(BILLABLE="no"),
+                                  _billable_rec(BILLABLE=" Yes ")])
+    assert [r.billable for r in rows] == [True, False, True]
+    assert devs == []
+
+
+def test_an_unrecognised_billable_value_defaults_to_non_billable_and_is_flagged():
+    """Guessing billable would inflate a figure someone may bill against, so the
+    conservative side is the only safe default -- but it must not be silent."""
+    rows, devs = rows_from_dicts([_billable_rec(BILLABLE="maybe")])
+    assert rows[0].billable is False
+    assert [d.kind for d in devs] == ["bad_billable"]
+    assert "maybe" in devs[0].detail
+
+
+def test_a_blank_billable_value_is_flagged_not_assumed():
+    rows, devs = rows_from_dicts([_billable_rec(BILLABLE="")])
+    assert rows[0].billable is False
+    assert [d.kind for d in devs] == ["bad_billable"]
+
+
+def test_a_missing_billable_column_is_reported_once_not_per_row():
+    """Exports have carried 14, 16 and 18 columns, so an older variant may lack
+    it. Flagging all 38,659 rows would bury every real finding."""
+    records = [{"UserName": f"u{i}", "DURATION": "4.0",
+                "TASK_DATE": "2026-01-26T00:00:00"} for i in range(50)]
+    rows, devs = rows_from_dicts(records)
+    assert len(rows) == 50
+    assert all(r.billable is False for r in rows)
+    assert [d.kind for d in devs] == ["missing_billable_column"]
+
+
+def test_donot_bill_is_ignored_even_when_present():
+    """It is empty on all 38,659 rows of a real export, so it must never be
+    treated as authoritative."""
+    rows, _ = rows_from_dicts([_billable_rec(BILLABLE="YES", DONOT_BILL="True")])
+    assert rows[0].billable is True
+
+
+def test_category_billable_does_not_override_billable():
+    """CategoryBillable disagrees with BILLABLE on 1,158 rows and looks like a
+    category default; BILLABLE is the per-entry truth."""
+    rows, _ = rows_from_dicts([_billable_rec(BILLABLE="NO", CategoryBillable="true")])
+    assert rows[0].billable is False

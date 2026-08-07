@@ -25,6 +25,11 @@ class LedgerRow:
     user: str
     day: date
     duration: float
+    # From the export's BILLABLE column (YES/NO). Defaults False so the ~40
+    # existing constructions in tests keep working, and because guessing True
+    # would inflate a billing figure -- the conservative default is the safe one.
+    # DONOT_BILL is NOT used: it is empty on all 38,659 rows of a real export.
+    billable: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,16 @@ class DeptRow:
     def per_head_average(self) -> float | None:
         return self.average_sum / self.team_count if self.team_count else None
 
+    @property
+    def billable_hours(self) -> float:
+        """Derived from members rather than stored, so the split cannot drift out
+        of agreement with the Grand Total the team already trusts."""
+        return sum(m.billable_hours for m in self.members)
+
+    @property
+    def nonbillable_hours(self) -> float:
+        return sum(m.nonbillable_hours for m in self.members)
+
 
 @dataclass
 class WeeklyReport:
@@ -140,3 +155,13 @@ class WeeklyReport:
     @property
     def grand_total(self) -> float:
         return sum(d.grand_total for d in self.departments)
+
+    @property
+    def billable_total(self) -> float:
+        """Billable hours across the members on this report -- i.e. the people
+        selected, not the whole company."""
+        return sum(m.billable_hours for m in self.members)
+
+    @property
+    def nonbillable_total(self) -> float:
+        return sum(m.nonbillable_hours for m in self.members)

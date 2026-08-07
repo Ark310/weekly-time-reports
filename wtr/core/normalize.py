@@ -50,6 +50,41 @@ def resolve_user(raw: str, alias_map: Mapping[str, str]) -> str | None:
     return alias_map.get((raw or "").strip().lower())
 
 
+_BILLABLE_TRUE = {"yes", "y", "true", "1"}
+_BILLABLE_FALSE = {"no", "n", "false", "0"}
+
+
+def _billable_flag(
+    record: Mapping[str, object], user: str, day: date,
+) -> tuple[bool, Deviation | None]:
+    """Read the export's BILLABLE column into a bool, flagging anything else.
+
+    Values observed on a real 38,659-row export are exactly YES (15,419) and NO
+    (23,240). An unrecognised value defaults to **non-billable** and is reported:
+    guessing billable would inflate a figure someone may bill against, so the
+    conservative side is the only safe default.
+
+    DONOT_BILL is deliberately ignored -- it is empty on every row of a real
+    export. CategoryBillable is also ignored: it disagrees with BILLABLE on 1,158
+    rows and looks like a category default rather than the per-entry truth.
+    """
+    if "BILLABLE" not in record:
+        # The COLUMN is absent, not the value. Observed exports have carried 14,
+        # 16 and 18 columns, so an older variant may genuinely lack it -- and
+        # flagging every one of 38,659 rows for a missing column would bury every
+        # real finding. The absence is reported once, by the caller.
+        return False, None
+    raw = record.get("BILLABLE")
+    text = str(raw).strip().lower() if raw is not None else ""
+    if text in _BILLABLE_TRUE:
+        return True, None
+    if text in _BILLABLE_FALSE:
+        return False, None
+    return False, Deviation(
+        "bad_billable", f"{user} {day.isoformat()}",
+        f"unreadable BILLABLE {str(raw)!r}; counted as non-billable")
+
+
 def rows_from_dicts(
     records: Iterable[Mapping[str, object]],
 ) -> tuple[list[LedgerRow], list[Deviation]]:
@@ -74,6 +109,16 @@ def rows_from_dicts(
     records = list(records)
     rows: list[LedgerRow] = []
     deviations: list[Deviation] = []
+
+    if records and "BILLABLE" not in records[0]:
+        # Once, not per row. Every hour counts as non-billable in this case, which
+        # is visible in the split rather than silent -- but the operator needs to
+        # know the column was absent rather than every entry being genuinely
+        # non-billable.
+        deviations.append(Deviation(
+            "missing_billable_column", "export",
+            "the export has no BILLABLE column; every hour is counted as "
+            "non-billable and the billable split will read 0.00"))
 
     if not records:
         # The required-column check below sits inside the record loop, so an
@@ -116,6 +161,10 @@ def rows_from_dicts(
                 f"unreadable DURATION {record.get('DURATION')!r}; counted as 0.0"))
             duration = 0.0
 
-        rows.append(LedgerRow(user=user, day=day, duration=duration))
+        billable, billable_dev = _billable_flag(record, user, day)
+        if billable_dev is not None:
+            deviations.append(billable_dev)
+        rows.append(LedgerRow(user=user, day=day, duration=duration,
+                              billable=billable))
 
     return rows, deviations
