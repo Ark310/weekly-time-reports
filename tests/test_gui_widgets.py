@@ -324,9 +324,13 @@ def test_save_is_disabled_until_a_report_exists(qapp, monkeypatch, tmp_path):
 
 
 def test_the_header_shows_the_logo_when_the_real_file_is_present(qapp, monkeypatch, tmp_path):
+    """With the logo present the title need not repeat 'Contoso' -- the logo
+    wordmark already says it. The window title still carries the full name."""
     win = _window(monkeypatch, tmp_path)
-    assert "Contoso" in win.header_text()
     assert win.has_logo(), "the committed assets/brand-logo.png should load"
+    assert "Weekly Time Ledger" in win.header_text()
+    assert "Contoso" not in win.header_text()
+    assert "Contoso" in win.windowTitle()
 
 
 def test_the_header_falls_back_to_text_when_no_logo_is_present(qapp, monkeypatch, tmp_path):
@@ -336,8 +340,9 @@ def test_the_header_falls_back_to_text_when_no_logo_is_present(qapp, monkeypatch
 
     monkeypatch.setattr(assets_mod, "logo_path", lambda: None)
     win = _window(monkeypatch, tmp_path)
-    assert "Contoso" in win.header_text()
     assert not win.has_logo()
+    # The title is now the ONLY thing naming the company, so it must carry it.
+    assert "Contoso" in win.header_text()
 
 
 def test_the_date_range_names_all_four_windows_before_running(qapp, monkeypatch, tmp_path):
@@ -465,3 +470,20 @@ def test_the_progress_bar_advances_during_a_run(qapp, monkeypatch, tmp_path):
     win = _window_with_fetcher(monkeypatch, tmp_path)
     win.run_synchronously()
     assert win.progress.value() == win.progress.maximum()
+
+
+def test_the_logo_label_hugs_its_pixmap_leaving_no_dead_space(qapp, monkeypatch, tmp_path):
+    """The blank area beside the logo was the label stretching, not a margin."""
+    from PySide6.QtWidgets import QSizePolicy
+
+    win = _window(monkeypatch, tmp_path)
+    assert win.logo.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Fixed
+    if win.has_logo():
+        assert win.logo.width() == win.logo.pixmap().width()
+
+
+def test_the_header_shows_the_version(qapp, monkeypatch, tmp_path):
+    from wtr import __version__
+
+    win = _window(monkeypatch, tmp_path)
+    assert __version__ in win.subtitle.text()

@@ -104,3 +104,54 @@ def test_stylesheet_does_not_import_pyside6():
             assert not any(alias.name.split(".")[0] == "PySide6" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert node.module is None or node.module.split(".")[0] != "PySide6"
+
+
+# --- header contrast (the logo is dark-ink on a light ground) -------------
+
+def _rule(css: str, selector: str) -> str:
+    """The body of one CSS rule, or '' if the selector is absent."""
+    import re
+    m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    return m.group(1) if m else ""
+
+
+def test_the_header_is_light_so_the_dark_ink_logo_reads():
+    """Measured: the logo's ink is dark navy -- dominant rgb(64,96,128) with
+    rgb(32,32,96). Painting the medium-blue BRAND behind it was dark-on-medium and
+    read as muddy, which is what the user reported."""
+    from wtr.gui.palette import BRAND, HEADER_BG, stylesheet
+
+    header = _rule(stylesheet(), "#header")
+    assert f"background-color: {HEADER_BG}" in header
+    assert f"background-color: {BRAND}" not in header,         "the brand colour must not sit behind a dark-ink logo"
+    # near-white: every channel high
+    assert all(int(HEADER_BG[i:i + 2], 16) > 0xE0 for i in (1, 3, 5))
+
+
+def test_the_brand_colour_survives_as_an_accent():
+    """Removing the blue bar must not remove the branding."""
+    from wtr.gui.palette import BRAND, stylesheet
+
+    css = stylesheet()
+    assert BRAND in css
+    assert f"border-bottom: 3px solid {BRAND}" in _rule(css, "#header")
+
+
+def test_the_logo_label_is_explicitly_transparent():
+    """The PNG is 81% transparent, so any fill on its label becomes the white box
+    the user saw pasted onto the bar."""
+    from wtr.gui.palette import stylesheet
+
+    assert "background-color: transparent" in _rule(stylesheet(), "#logoLabel")
+
+
+def test_the_header_title_does_not_repeat_the_logo_wordmark():
+    """The logo already reads 'Contoso Group', so the title beside it need not.
+
+    WINDOW_TITLE keeps the full name for the taskbar and for the no-logo fallback,
+    where the title is the only thing naming the company.
+    """
+    from wtr.gui.main_window import HEADER_TEXT, WINDOW_TITLE
+
+    assert "Contoso" not in HEADER_TEXT
+    assert "Contoso" in WINDOW_TITLE

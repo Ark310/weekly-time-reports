@@ -18,6 +18,8 @@ _ARGB_RE = re.compile(r"^[0-9A-Fa-f]{8}$")
 # nothing in the workbook's palette to derive it from, so it is the one
 # colour here that is a value rather than a conversion.
 WARM = "#de9b6f"
+# A near-white header so the logo's dark navy ink has something to read against.
+HEADER_BG = "#f7f8fb"
 
 
 def css_hex(argb: str) -> str:
@@ -55,11 +57,20 @@ RED_FLAG_FG = css_hex(brand.RED_FG)
 def stylesheet() -> str:
     """The application-wide Qt stylesheet, built from the derived palette.
 
-    The header uses BRAND/white the same way the workbook's header row does
-    (wtr.report.brand.HEADER_FILL/HEADER_FONT); buttons use BRAND_DEEP with a
-    BRAND hover; WARM accents the progress bar; RED_FLAG_BG/RED_FLAG_FG mark
-    flagged text the same pale-pink-fill-with-dark-red-text pair the
-    workbook uses for a below-threshold average.
+    The header is LIGHT, not brand-coloured. The supplied logo's ink is dark
+    navy -- measured dominant rgb(64,96,128) with rgb(32,32,96) and a warm
+    rgb(192,128,96) accent -- so painting the medium-blue BRAND behind it put
+    dark-on-medium and read as muddy. The brand colour moves to a bottom rule and
+    the title text instead, which keeps the branding while letting the logo read
+    as its designer intended.
+
+    The logo label is explicitly transparent: the PNG is genuinely 81%
+    transparent, so a filled label was the "white background" that made it look
+    like a box pasted onto a bar.
+
+    Buttons use BRAND_DEEP with a BRAND hover; WARM accents the progress bar;
+    RED_FLAG_BG/RED_FLAG_FG mark flagged cells with the same
+    pale-pink-fill-with-dark-red-text pair the workbook uses.
     """
     return f"""
     QMainWindow, QWidget {{
@@ -69,11 +80,27 @@ def stylesheet() -> str:
     }}
 
     #header {{
-        background-color: {BRAND};
+        background-color: {HEADER_BG};
+        border-bottom: 3px solid {BRAND};
     }}
     #header QLabel {{
-        color: #ffffff;
+        color: {BRAND_DEEP};
         font-weight: bold;
+        background-color: transparent;
+    }}
+    #headerTitle {{
+        font-size: 16px;
+        letter-spacing: 0.5px;
+    }}
+    #headerSubtitle {{
+        color: #5a6070;
+        font-size: 11px;
+        font-weight: normal;
+    }}
+    /* The logo PNG is 81% transparent; any fill here becomes the white box. */
+    #logoLabel {{
+        background-color: transparent;
+        border: none;
     }}
 
     QPushButton {{

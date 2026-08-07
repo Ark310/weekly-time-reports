@@ -22,10 +22,11 @@ from PySide6.QtCore import QDate, Qt, QThread
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (
     QDateEdit, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
+from wtr import __version__
 from wtr.cli import output_path, resolve_monday
 from wtr.core.calendar import prior_windows, week_label, week_window
 from wtr.gui import assets, palette
@@ -39,7 +40,11 @@ from wtr.report.excel_writer import WorkbookLocked
 from wtr.store.config import load as load_config
 from wtr.store.roster import RosterFileUnreadable
 
-HEADER_TEXT = "Contoso — Weekly Time Ledger"
+WINDOW_TITLE = "Contoso — Weekly Time Ledger"
+# The logo already reads "Contoso Group", so repeating "Contoso" beside it is
+# redundant. The window title keeps the full name for the taskbar, where there is
+# no logo to provide the context.
+HEADER_TEXT = "Weekly Time Ledger"
 LOGO_HEIGHT = 34            # the supplied logo is 298x70; scale by height
 
 
@@ -52,7 +57,7 @@ class MainWindow(QMainWindow):
         """
         super().__init__(parent)
         self._fetcher = fetcher
-        self.setWindowTitle(HEADER_TEXT)
+        self.setWindowTitle(WINDOW_TITLE)
         self.setStyleSheet(palette.stylesheet())
 
         self._result = None
@@ -80,20 +85,42 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------------------- UI
 
     def _build_ui(self) -> None:
-        self.logo = QLabel()
         logo_file = assets.logo_path()
+
+        self.logo = QLabel()
+        self.logo.setObjectName("logoLabel")
+        # Hug the pixmap. A label left free to expand was the dead white space
+        # beside the logo -- it was the label stretching, not a margin.
+        self.logo.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         if logo_file is not None:
             pixmap = QPixmap(str(logo_file)).scaledToHeight(
                 LOGO_HEIGHT, Qt.TransformationMode.SmoothTransformation)
             self.logo.setPixmap(pixmap)
-        self.title = QLabel(HEADER_TEXT)
+            self.logo.setFixedSize(pixmap.size())
+
+        # With the logo present it already reads "Contoso Group", so repeating it
+        # is redundant. Without the logo the title is the ONLY thing naming the
+        # company, so it carries the full name -- a fallback that silently drops
+        # the company name is a worse fallback.
+        self.title = QLabel(HEADER_TEXT if logo_file is not None else WINDOW_TITLE)
         self.title.setObjectName("headerTitle")
+        self.subtitle = QLabel(f"v{__version__}")
+        self.subtitle.setObjectName("headerSubtitle")
+
+        titles = QVBoxLayout()
+        titles.setContentsMargins(0, 0, 0, 0)
+        titles.setSpacing(0)
+        titles.addWidget(self.title)
+        titles.addWidget(self.subtitle)
 
         header = QWidget()
         header.setObjectName("header")
         header_layout = QHBoxLayout(header)
-        header_layout.addWidget(self.logo)
-        header_layout.addWidget(self.title)
+        header_layout.setContentsMargins(14, 8, 14, 8)
+        header_layout.setSpacing(14)
+        if logo_file is not None:
+            header_layout.addWidget(self.logo)
+        header_layout.addLayout(titles)
         header_layout.addStretch(1)
 
         self.week_edit = QDateEdit()
