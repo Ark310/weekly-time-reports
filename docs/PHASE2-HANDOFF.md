@@ -201,3 +201,76 @@ payload appended** — it is not a working build and should be deleted, not test
 
 Nothing else in Phase 3 depends on this. The GUI, the icon, and the spec are all
 done; only the final link step is externally blocked.
+
+
+---
+
+# v0.0.2 — findings and decisions (2026-08-07)
+
+## The deviation log was 93% our own noise
+
+Measured on a real Jul 27 – Aug 1 run: **111 deviations, 84 of them `bad_duration`,
+and only 6 inside the four windows the report covers.** The other 78 were Jan–Jun
+problems from elsewhere in the 38,659-row YTD export, because `rows_from_dicts`
+faithfully flags everything it sees and nothing scoped that to the report.
+
+After scoping and aggregation: **111 → 30**, `bad_duration` **84 → 3**. Every
+survivor is actionable.
+
+`rows_from_dicts` is deliberately unchanged — `scripts/replay_samples.py` audits
+whole sample exports through it. Scoping is presentation and lives in the portal
+layer.
+
+## Genuinely bad portal data worth fixing at source
+
+- **`uhartley` has a leave record running backwards**: `to_date` 2026-07-03
+  precedes `from_date` 2026-07-08. The portal accepted it.
+- **Three time entries saved with no hours**: `quinlan` ×4 on 2026-07-10,
+  `hjacobs` 07-29, `shaymilan` 07-31.
+- **`eden.jamie` logged 43 h in one week and is not on the roster**, so his time
+  counts nowhere. `lowell.bailey` likewise has leave but no roster entry.
+
+## Billable columns — what is and is not usable
+
+- **`DONOT_BILL` is empty on all 38,659 rows.** Never use it. If the team believes
+  they are marking work non-billable through that field, the data is not landing
+  and that is worth raising with whoever owns the portal.
+- **`BILLABLE`** is the per-entry truth: 15,419 YES / 23,240 NO.
+- **`CategoryBillable` disagrees with `BILLABLE` on 1,158 rows** (834 NO/true,
+  324 YES/None), so it looks like a category default. Not used.
+- Verified live: 506.71 billable + 790.36 non-billable = 1,297.07, matching the
+  Grand Total to the penny across 50 members. **39.1% billable** that week.
+
+## Why the logo looked wrong, and it was not the file
+
+`assets/brand-logo.png` is genuinely transparent — 81% of sampled pixels have
+`alpha=0`, so no white box is baked in. Its ink is **dark navy** (dominant
+`rgb(64,96,128)`, plus `rgb(32,32,96)` and a warm `rgb(192,128,96)`), and the header
+painted the medium-blue brand colour behind it. Dark-on-medium was the muddiness.
+The header is now near-white with the brand colour as a bottom rule.
+
+## Email: Outlook COM, and the constraint that comes with it
+
+Measured on this machine: Outlook 16.0 installed, default account
+`user@contoso.example`, `win32com` available. `smtp.office365.com` advertises
+only `LOGIN XOAUTH2` — basic `LOGIN` is normally disabled on M365 and `XOAUTH2`
+needs an IT-approved app registration. **Outlook COM avoids credentials and IT
+entirely.**
+
+**The weekly task runs only while the user is signed in to Windows** (`/RL LIMITED`,
+no `/RU SYSTEM`). Outlook cannot be driven from a logged-out session. The user
+confirmed this is acceptable. Do not "fix" it by adding a run-as user — that would
+make it fail every week, silently.
+
+## Two crashes worth remembering
+
+- **`QPdfWriter` with no `QGuiApplication` crashes the interpreter** rather than
+  raising. `_ensure_qt_app()` handles it — and must NOT force
+  `QT_QPA_PLATFORM=offscreen`: on the real Windows platform the PDF embeds SegoeUI
+  (3 font objects), under offscreen it embeds **none** and every string paints as an
+  empty box. A textless PDF opens perfectly and contains no words. The font check
+  therefore runs in a subprocess, because the test session forces offscreen.
+- **A QGuiApplication created before a QApplication hard-crashes the first
+  QWidget.** The full suite died at ~test 162 with exit 127 while every GUI file
+  passed in isolation, which disguised it as a hang. `tests/conftest.py` now
+  constructs the QApplication session-first.
