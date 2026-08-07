@@ -11,12 +11,17 @@ Delete; only View Data is ever clicked.
 from __future__ import annotations
 
 import csv
+import re
 import time
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
 from playwright.sync_api import Page
 
+from collections.abc import Iterable
+
+from wtr.core.assemble import HISTORY_WINDOW_COUNT
 from wtr.core.calendar import monday_of, prior_windows, week_window
 from wtr.core.model import Deviation, LedgerRow
 from wtr.core.normalize import rows_from_dicts
@@ -94,6 +99,86 @@ def windows_outside_coverage(monday: date, today: date) -> list[list[date]]:
     years = coverage_years(today)
     windows = [week_window(monday), *prior_windows(monday, count=3)]
     return [w for w in windows if w[0].year not in years and w[-1].year not in years]
+
+
+
+_TRAILING_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
+
+
+def _deviation_date(deviation: Deviation) -> date | None:
+    """The date a deviation refers to, from the tail of its subject, or None.
+
+    `rows_from_dicts` builds a bad-duration subject as f"{user} {day.isoformat()}"
+    so the date sits at the end. Deviations that carry no date -- `bad_task_date`
+    ("{user} row {index}") and `missing_user` ("row {index}") -- return None and
+    are deliberately KEPT by the scoping below: a deviation we cannot place is a
+    reason to look, never a reason to hide it.
+    """
+    match = _TRAILING_DATE.search(deviation.subject)
+    if match is None:
+        return None
+    try:
+        return date.fromisoformat(match.group(1))
+    except ValueError:                      # pragma: no cover - regex guarantees shape
+        return None
+
+
+def reported_window_dates(monday: date) -> set[date]:
+    """Every date the report actually covers: the current week plus history."""
+    monday = monday_of(monday)
+    windows = [week_window(monday), *prior_windows(monday, count=HISTORY_WINDOW_COUNT)]
+    return {day for window in windows for day in window}
+
+
+def scope_deviations_to_windows(
+    deviations: Iterable[Deviation], monday: date,
+) -> list[Deviation]:
+    """Drop deviations about dates this report does not cover.
+
+    `Export CSV` returns the FULL year -- 38,659 rows on a real pull -- and
+    `rows_from_dicts` faithfully flags every problem it sees. Surfacing all of
+    them made a July report list January's data problems: measured on a real
+    Jul 27 - Aug 1 run, 84 of 111 deviations were `bad_duration` and **only 6
+    fell inside the four reported windows**. 93% noise trains the operator to
+    ignore the one panel that stands between them and shipping a wrong report.
+
+    Deviations with no parseable date are kept, as are the three prior history
+    windows -- a problem three weeks back still moves an O/P/Q column.
+
+    `rows_from_dicts` itself is left alone on purpose: it must keep reporting
+    everything it saw, because `scripts/replay_samples.py` audits whole sample
+    exports through it. Scoping is a presentation concern and belongs here.
+    """
+    covered = reported_window_dates(monday)
+    out: list[Deviation] = []
+    for deviation in deviations:
+        when = _deviation_date(deviation)
+        if when is None or when in covered:
+            out.append(deviation)
+    return out
+
+
+def aggregate_deviations(deviations: Iterable[Deviation]) -> list[Deviation]:
+    """Collapse identical deviations, appending a count when repeated.
+
+    Four separate blank-duration entries for one person on one day is one thing
+    to look at, not four lines to scroll past -- `quinlan` really did have four on
+    2026-07-10. First-seen order is preserved so the log stays readable.
+    """
+    counts = Counter((d.kind, d.subject, d.detail) for d in deviations)
+    seen: set[tuple[str, str, str]] = set()
+    out: list[Deviation] = []
+    for deviation in deviations:
+        key = (deviation.kind, deviation.subject, deviation.detail)
+        if key in seen:
+            continue
+        seen.add(key)
+        total = counts[key]
+        if total > 1:
+            deviation = Deviation(deviation.kind, deviation.subject,
+                                  f"{deviation.detail} (x{total} occurrences)")
+        out.append(deviation)
+    return out
 
 
 def _open_report(page: Page, base: str, report_name: str) -> None:
@@ -174,4 +259,8 @@ def fetch_ledger(browser: PortalBrowser, monday: date, download_dir: Path,
         rows.extend(r)
         deviations.extend(d)
         records.extend(raw)
-    return rows, deviations, records
+
+    # Scope THEN aggregate: scoping first means the counts describe only what
+    # this report covers, so "x4" never silently includes out-of-window rows.
+    scoped = scope_deviations_to_windows(deviations, monday)
+    return rows, aggregate_deviations(scoped), records
