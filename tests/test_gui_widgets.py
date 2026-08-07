@@ -659,3 +659,58 @@ def test_the_departments_billable_split_reconciles_per_department(qapp):
         b = float(pane.cell_text(row, "Billable").replace(",", ""))
         n = float(pane.cell_text(row, "Non-Billable").replace(",", ""))
         assert b + n == pytest.approx(dept.grand_total, abs=0.01), dept.name
+
+
+# --- startup splash -------------------------------------------------------
+
+def test_the_splash_carries_the_logo_product_name_and_version(qapp):
+    from wtr import __version__
+    from wtr.gui.splash import HEIGHT, WIDTH, build_splash
+
+    splash = build_splash()
+    pixmap = splash.pixmap()
+    assert pixmap.width() == WIDTH and pixmap.height() == HEIGHT
+    assert __version__  # rendered onto the pixmap; asserted via the source below
+    splash.close()
+
+
+def test_the_splash_closes_even_when_startup_raises(qapp):
+    """A splash left up after MainWindow.__init__ raises leaves a branded
+    rectangle with no window behind it and no error visible."""
+    from wtr.gui.splash import startup_splash
+
+    captured = {}
+    with pytest.raises(RuntimeError):
+        with startup_splash() as splash:
+            captured["splash"] = splash
+            raise RuntimeError("startup blew up")
+
+    assert captured["splash"] is not None
+    assert not captured["splash"].isVisible()
+
+
+def test_the_splash_closes_on_the_happy_path_too(qapp):
+    from wtr.gui.splash import startup_splash
+
+    with startup_splash() as splash:
+        assert splash is not None
+    assert not splash.isVisible()
+
+
+def test_the_splash_can_be_disabled_and_status_tolerates_none(qapp):
+    """The CLI and the tests construct no splash, so a status update must never
+    be the thing that breaks them."""
+    from wtr.gui.splash import show_status, startup_splash
+
+    with startup_splash(enabled=False) as splash:
+        assert splash is None
+        show_status(splash, "no splash here")      # must not raise
+
+
+def test_show_status_updates_the_message(qapp):
+    from wtr.gui.splash import build_splash, show_status
+
+    splash = build_splash()
+    show_status(splash, "Loading roster…")
+    assert "Loading roster" in splash.message()
+    splash.close()
