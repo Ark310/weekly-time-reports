@@ -487,3 +487,175 @@ def test_the_header_shows_the_version(qapp, monkeypatch, tmp_path):
 
     win = _window(monkeypatch, tmp_path)
     assert __version__ in win.subtitle.text()
+
+
+# --- resizing, department filter, billable boxes --------------------------
+
+def _preview_with_report(qapp, **kw):
+    """A PreviewPane wired to AppState and showing a real two-department report."""
+    from wtr.gui.preview import PreviewPane
+
+    report = _report(**kw)
+    state = AppState(
+        roster=[RosterEntry(m.username, m.username, m.department)
+                for m in report.members],
+        selected={m.username for m in report.members}, settings=Settings())
+    pane = PreviewPane()
+    pane.set_state(state)
+    pane.show_report(report)
+    return pane, state, report
+
+
+def test_result_columns_are_user_resizable(qapp):
+    """Stretch-everything squashed the member name into unreadability, which is
+    the complaint this fixes."""
+    from PySide6.QtWidgets import QHeaderView
+
+    pane, _, _ = _preview_with_report(qapp)
+    header = pane.members.horizontalHeader()
+    assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Interactive
+    assert pane.members.columnWidth(0) > pane.members.columnWidth(2), \
+        "the member name needs more room than a number"
+
+
+def test_a_narrow_view_scrolls_rather_than_squashing(qapp):
+    pane, _, _ = _preview_with_report(qapp)
+    assert pane.members.horizontalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+
+
+def test_neither_results_pane_can_be_collapsed_shut(qapp):
+    """A collapsed deviation panel hides the warnings the panel exists for."""
+    pane, _, _ = _preview_with_report(qapp)
+    assert pane.splitter.childrenCollapsible() is False
+
+
+def test_the_window_has_a_floor_below_which_the_toolbar_would_clip(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    assert win.minimumWidth() >= 1000
+    assert win.minimumHeight() >= 640
+
+
+def test_shrinking_to_the_minimum_keeps_both_splitter_panes_non_zero(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    win.show()                                  # offscreen; forces a real layout
+    win.resize(win.minimumWidth(), win.minimumHeight())
+    qapp.processEvents()
+    sizes = win.main_splitter.sizes()
+    assert all(size > 0 for size in sizes), f"a pane collapsed to nothing: {sizes}"
+    assert sum(sizes) > 0
+
+
+def test_the_department_dropdown_lists_every_department_plus_all(qapp):
+    from wtr.gui.preview import ALL_DEPARTMENTS
+
+    pane, _, report = _preview_with_report(qapp)
+    items = [pane.department_filter.itemText(i)
+             for i in range(pane.department_filter.count())]
+    assert items[0] == ALL_DEPARTMENTS
+    for dept in report.departments:
+        assert dept.name in items
+
+
+def test_choosing_a_department_narrows_the_grid(qapp):
+    pane, state, report = _preview_with_report(qapp)
+    everyone = pane.member_count()
+
+    pane.department_filter.setCurrentText("SQA")
+
+    assert state.view_department == "SQA"
+    assert 0 < pane.member_count() < everyone
+    for row in range(pane.member_count()):
+        assert pane.cell_text(row, "Department") == "SQA"
+
+
+def test_filtering_the_view_does_not_change_who_the_next_run_covers(qapp):
+    """Filtering the display and filtering the run are different things.
+    Conflating them would let someone email a report covering people they had
+    merely scrolled past."""
+    pane, state, _ = _preview_with_report(qapp)
+    before = set(state.selected)
+
+    pane.department_filter.setCurrentText("SQA")
+
+    assert state.selected == before
+
+
+def test_returning_to_all_departments_restores_every_member(qapp):
+    from wtr.gui.preview import ALL_DEPARTMENTS
+
+    pane, state, _ = _preview_with_report(qapp)
+    everyone = pane.member_count()
+    pane.department_filter.setCurrentText("SQA")
+    pane.department_filter.setCurrentText(ALL_DEPARTMENTS)
+    assert state.view_department is None
+    assert pane.member_count() == everyone
+
+
+def test_the_billable_boxes_sum_to_the_visible_total(qapp):
+    pane, _, report = _preview_with_report(qapp, per_day=6.0)
+    total = float(pane.total_box.value_text().replace(",", ""))
+    billable = float(pane.billable_box.value_text().split()[0].replace(",", ""))
+    nonbillable = float(pane.nonbillable_box.value_text().split()[0].replace(",", ""))
+    assert billable + nonbillable == pytest.approx(total, abs=0.01)
+
+
+def test_the_billable_boxes_follow_the_department_filter(qapp):
+    """Boxes stating a total the grid beneath them contradicts would be worse
+    than no boxes at all."""
+    pane, _, _ = _preview_with_report(qapp)
+    everyone = float(pane.total_box.value_text().replace(",", ""))
+
+    pane.department_filter.setCurrentText("SQA")
+    just_sqa = float(pane.total_box.value_text().replace(",", ""))
+
+    assert just_sqa < everyone
+    visible = sum(float(pane.cell_text(r, "Grand Total").replace(",", ""))
+                  for r in range(pane.member_count()))
+    assert just_sqa == pytest.approx(visible, abs=0.05)
+
+
+def test_billable_columns_appear_in_the_member_grid(qapp):
+    pane, _, _ = _preview_with_report(qapp)
+    headers = [pane.members.horizontalHeaderItem(i).text()
+               for i in range(pane.members.columnCount())]
+    assert "Billable" in headers and "Non-Billable" in headers
+
+
+# --- Departments tab ------------------------------------------------------
+
+def test_the_departments_tab_has_one_row_per_department_plus_a_total(qapp):
+    from wtr.gui.departments import DepartmentsPane
+
+    report = _report()
+    pane = DepartmentsPane()
+    pane.show_report(report)
+    assert pane.row_count() == len(report.departments) + 1
+    assert pane.cell_text(pane.row_count() - 1, "Department") == "All departments"
+
+
+def test_the_departments_per_head_average_matches_the_model(qapp):
+    """The tab and the workbook's column N must not tell the reader two different
+    things."""
+    from wtr.gui.departments import DepartmentsPane
+
+    report = _report()
+    pane = DepartmentsPane()
+    pane.show_report(report)
+    for row, dept in enumerate(report.departments):
+        shown = pane.cell_text(row, "Per-head Average")
+        if dept.per_head_average is None:
+            assert shown == "N/A"
+        else:
+            assert float(shown) == pytest.approx(dept.per_head_average, abs=0.0001)
+
+
+def test_the_departments_billable_split_reconciles_per_department(qapp):
+    from wtr.gui.departments import DepartmentsPane
+
+    report = _report()
+    pane = DepartmentsPane()
+    pane.show_report(report)
+    for row, dept in enumerate(report.departments):
+        b = float(pane.cell_text(row, "Billable").replace(",", ""))
+        n = float(pane.cell_text(row, "Non-Billable").replace(",", ""))
+        assert b + n == pytest.approx(dept.grand_total, abs=0.01), dept.name

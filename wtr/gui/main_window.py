@@ -30,6 +30,7 @@ from wtr import __version__
 from wtr.cli import output_path, resolve_monday
 from wtr.core.calendar import prior_windows, week_label, week_window
 from wtr.gui import assets, palette
+from wtr.gui.departments import DepartmentsPane
 from wtr.gui.preview import PreviewPane
 from wtr.gui.roster_editor import RosterEditor
 from wtr.gui.rules_panel import RulesPanel
@@ -144,8 +145,14 @@ class MainWindow(QMainWindow):
         self.roster_editor = RosterEditor()
         self.rules_panel = RulesPanel()
         self.preview = PreviewPane()
-        for pane in (self.selection_tree, self.roster_editor, self.rules_panel):
+        self.departments = DepartmentsPane()
+        for pane in (self.selection_tree, self.roster_editor, self.rules_panel,
+                     self.preview):
             pane.set_state(self.state)
+
+        self.results = QTabWidget()
+        self.results.addTab(self.preview, "Members")
+        self.results.addTab(self.departments, "Departments")
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.selection_tree, "People")
@@ -163,8 +170,19 @@ class MainWindow(QMainWindow):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(self.tabs)
         split.addWidget(left)
-        split.addWidget(self.preview)
-        split.setStretchFactor(1, 2)
+        split.addWidget(self.results)
+        split.setStretchFactor(1, 3)
+        # Neither side may be dragged shut: a collapsed results pane hides the
+        # report, a collapsed left pane hides who is in it.
+        split.setChildrenCollapsible(False)
+        left.setMinimumWidth(280)
+        self.results.setMinimumWidth(420)
+        # Explicit initial proportions. setChildrenCollapsible(False) stops a DRAG
+        # from closing a pane but does not govern the first layout, and without
+        # this one pane came back zero-width at the window's minimum size -- the
+        # results pane vanishing entirely at small sizes.
+        split.setSizes([340, 900])
+        self.main_splitter = split
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -174,6 +192,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.progress)
         layout.addWidget(self.log)
         self.setCentralWidget(central)
+
+        # Below this the date controls and Run button start clipping into
+        # uselessness, and the two splitter panes cannot both stay readable.
+        self.setMinimumSize(1000, 640)
 
         self.save_action = QAction("Save workbook…", self)
         self.save_action.triggered.connect(self.save_workbook)
@@ -291,6 +313,7 @@ class MainWindow(QMainWindow):
         # step short forever and read as an unfinished run.
         self.progress.setValue(self.progress.maximum())
         self.preview.show_report(result.report)
+        self.departments.show_report(result.report)
         self.save_action.setEnabled(True)
         self.run_button.setEnabled(True)
         self._log(f"Done. {len(result.report.deviations)} deviation(s) — review "

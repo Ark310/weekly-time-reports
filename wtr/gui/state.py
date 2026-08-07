@@ -55,6 +55,8 @@ class AppState:
     roster: list[RosterEntry]
     selected: set[str]
     settings: Settings
+    # Narrows the RESULTS view only. None means every department.
+    view_department: str | None = None
 
     # -------------------------------------------------------------- persistence
 
@@ -265,6 +267,40 @@ class AppState:
         self._replace_entry(username, aliases=tuple(seen))
 
     # -------------------------------------------------------------- rules
+
+    # ------------------------------------------------------- results filtering
+
+    def set_view_department(self, name: str | None) -> None:
+        """Narrow the RESULTS view to one department, or None for all.
+
+        Purely a view concern, exactly like the selection tree's text filter: it
+        never touches `selected`, so what the next run covers cannot silently
+        differ from what the screen last showed. Filtering the display and
+        filtering the run are two different things and conflating them would let
+        someone email a report covering people they had scrolled past.
+        """
+        self.view_department = name
+
+    def visible_members(self, report) -> list:
+        """The report's members, narrowed by `view_department`."""
+        members = list(report.members)
+        if self.view_department is None:
+            return members
+        return [m for m in members if m.department == self.view_department]
+
+    def visible_billable_split(self, report) -> tuple[float, float]:
+        """(billable, non-billable) over the members currently VISIBLE.
+
+        Must follow the department filter, or the boxes would state a total the
+        grid beneath them contradicts.
+        """
+        members = self.visible_members(report)
+        return (sum(m.billable_hours for m in members),
+                sum(m.nonbillable_hours for m in members))
+
+    def report_departments(self, report) -> list[str]:
+        """Department names present in a report, in the report's own order."""
+        return [d.name for d in report.departments]
 
     def set_rule(self, name: str, value: float) -> None:
         """Replace one Settings field. Settings is frozen, so this is always
