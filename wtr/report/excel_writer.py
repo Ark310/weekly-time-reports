@@ -38,6 +38,12 @@ O_COL = 15              # O  first history column
 R_COL = 18              # R  Occurrence
 S_COL = 19              # S  Ave in the past 4 weeks
 T_COL = 20              # T  Team Count
+U_COL = 21              # U  Billable hours
+V_COL = 22              # V  Non-billable hours
+# U and V sit AFTER every column the team already reads (A-T). Inserting them
+# anywhere earlier would shift Grand Total, Average and Team Count to new
+# letters and silently break every saved filter, chart and cell reference
+# anyone has built against the historical sheets.
 HEADER_ROW = 2
 COL_WIDTHS = {"A": 18, "H": 11, "I": 12, "J": 11, "K": 13, "L": 14,
               "M": 15, "N": 15, "O": 15, "P": 15, "Q": 15, "R": 16, "S": 15, "T": 11}
@@ -46,6 +52,7 @@ COL_WIDTHS = {"A": 18, "H": 11, "I": 12, "J": 11, "K": 13, "L": 14,
 def _write_banner_and_headers(ws: Worksheet, report: WeeklyReport) -> None:
     ws.cell(row=1, column=I_COL, value="TIME OBSERVATION").font = brand.BOLD
     ws.cell(row=1, column=O_COL, value="HOURS IN THE PAST 4 WEEKS").font = brand.BOLD
+    ws.cell(row=1, column=U_COL, value="BILLABLE SPLIT").font = brand.BOLD
 
     label = ws.cell(row=HEADER_ROW, column=1, value="Row Labels")
     label.font = brand.HEADER_FONT
@@ -74,6 +81,8 @@ def _write_banner_and_headers(ws: Worksheet, report: WeeklyReport) -> None:
     ws.cell(row=HEADER_ROW, column=S_COL,
             value="Ave in the past 4 weeks").font = brand.BOLD
     ws.cell(row=HEADER_ROW, column=T_COL, value="Team Count").font = brand.BOLD
+    ws.cell(row=HEADER_ROW, column=U_COL, value="Billable Hours").font = brand.BOLD
+    ws.cell(row=HEADER_ROW, column=V_COL, value="Non-Billable Hours").font = brand.BOLD
 
 
 def _write_member(ws: Worksheet, row: int, member: MemberRow,
@@ -102,6 +111,8 @@ def _write_member(ws: Worksheet, row: int, member: MemberRow,
 
     ws.cell(row=row, column=TOTAL_COL, value=round(member.grand_total, 2)) \
         .number_format = brand.HOURS_FORMAT
+    ws.cell(row=row, column=U_COL, value=round(member.billable_hours, 2))
+    ws.cell(row=row, column=V_COL, value=round(member.nonbillable_hours, 2))
     ws.cell(row=row, column=I_COL, value=round(member.regular_days, 2))
     ws.cell(row=row, column=J_COL, value=round(member.absent_days, 2))
     ws.cell(row=row, column=11, value=f"=MAX(I{row}-J{row},0)")             # K
@@ -170,6 +181,13 @@ def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
             ws.cell(row=dept_row, column=N_COL,
                     value=f"=M{dept_row}/T{dept_row}").font = brand.BOLD
             ws.cell(row=dept_row, column=T_COL, value=f"=COUNT({span})")
+            # Live formulas, not cached values: the reader can see the split
+            # add up over exactly this department's member rows, the same way
+            # M and T already prove themselves.
+            ws.cell(row=dept_row, column=U_COL,
+                    value=f"=SUM(U{first_member}:U{last_member})").font = brand.BOLD
+            ws.cell(row=dept_row, column=V_COL,
+                    value=f"=SUM(V{first_member}:V{last_member})").font = brand.BOLD
             member_ranges.append((first_member, last_member))
 
     # --- Grand Total
@@ -193,6 +211,13 @@ def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
         ws.cell(row=total_row, column=M_COL, value=f"=AVERAGE({parts_m})").font = brand.BOLD
         parts_t = ",".join(f"T{a}" for a, _ in member_ranges)
         ws.cell(row=total_row, column=T_COL, value=f"=SUM({_dept_rows(member_ranges)})")
+    for col, letter in ((U_COL, "U"), (V_COL, "V")):
+        span = ",".join(f"{letter}{lo}:{letter}{hi}" for lo, hi in member_ranges)
+        # Summed over MEMBER rows, not department rows -- summing the department
+        # subtotals would double-count if a department row were ever included
+        # in another range.
+        ws.cell(row=total_row, column=col,
+                value=f"=SUM({span})" if span else 0).font = brand.BOLD
 
     # --- conditional formatting
     for first, last in member_ranges:

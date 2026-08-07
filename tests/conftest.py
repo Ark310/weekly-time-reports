@@ -25,8 +25,29 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 _APP: QApplication | None = None
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _qapplication_first():
+    """Create the QApplication before anything else can create a QGuiApplication.
+
+    autouse and session-scoped on purpose. `wtr.report.pdf_writer._ensure_qt_app()`
+    creates a QGuiApplication when no application instance exists, because
+    QPdfWriter crashes without one. In a full-suite run test_cli's --pdf test fires
+    before the GUI tests and did exactly that -- after which the qapp fixture found
+    that instance via QApplication.instance() and handed back a QGuiApplication,
+    and the first QWidget built on it **hard-crashed the interpreter** (exit 127,
+    output truncated mid-run). Every GUI file passed in isolation, which is what
+    made it look like a hang rather than an ordering bug.
+
+    Constructing the QApplication first means every later _ensure_qt_app() reuses
+    it, and widgets always have the application type they require.
+    """
+    global _APP
+    _APP = QApplication.instance() or QApplication([])
+    yield _APP
+
+
 @pytest.fixture(scope="session")
-def qapp():
+def qapp(_qapplication_first):
     """One QApplication for the whole test session.
 
     PySide6 raises if a second QApplication is constructed in the same
@@ -34,9 +55,7 @@ def qapp():
     an existing instance if one is already alive rather than assuming it is
     always the first fixture to run.
     """
-    global _APP
-    _APP = QApplication.instance() or QApplication([])
-    yield _APP
+    return _qapplication_first
 
 
 @pytest.fixture(autouse=True)
@@ -68,11 +87,18 @@ def _close_widgets_after_each_test():
     app = QApplication.instance()
     if app is None:
         return
+    # A test that only wrote a PDF gets a QGuiApplication, not a QApplication --
+    # wtr.report.pdf_writer creates one because QPdfWriter crashes without an
+    # application instance. QGuiApplication has no topLevelWidgets(), so asking
+    # for it unconditionally turned a passing CLI test into an AttributeError.
+    top_level = getattr(app, "topLevelWidgets", None)
+    if top_level is None:
+        return
     # close() only -- deliberately NOT deleteLater(). deleteLater schedules the
     # C++ object for deletion while the Python wrapper is still referenced by the
     # test's local variable, and the later collection of that wrapper double-frees
     # and segfaults the interpreter on exit. Letting Qt's parent-child ownership
     # and Python's refcounting agree avoids it.
-    for widget in list(app.topLevelWidgets()):
+    for widget in list(top_level()):
         widget.close()
     app.processEvents()

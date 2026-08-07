@@ -1,109 +1,241 @@
-"""The finished grid and every deviation, shown before anything is written.
+"""The finished grid, the billable split, and every deviation — before any write.
 
-This pane is the last line of defence. The live portal runs produced 94–102
+This pane is the last line of defence. The live portal runs produced 94–111
 deviations, including five people whose hours were silently excluded from every
-department total. If this panel truncates or buries them, a wrong report ships
-with nobody having seen the warning — so **no cap, ever**. The CLI prints only
-the first twenty and says so; a window has room for all of them.
+department total. If it truncates or buries them, a wrong report ships with nobody
+having seen the warning — so **no cap, ever**. The CLI prints only the first twenty
+and says so; a window has room for all of them.
 
 Flagged averages use the same pale-pink-fill / dark-red-text pair the workbook
 applies, derived from `wtr/report/brand.py`, so a cell flagged here looks like the
 cell the reader will open in Excel.
+
+The department dropdown narrows the **view** only. It never changes `selected`,
+because filtering what is on screen and filtering what the next run covers are two
+different things, and conflating them would let someone email a report covering
+people they had merely scrolled past.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QSplitter, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
-from PySide6.QtCore import Qt
 
 from wtr.core.calendar import week_label
 from wtr.gui import palette
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
     from wtr.core.model import WeeklyReport
+    from wtr.gui.state import AppState
 
 NA = "N/A"
+ALL_DEPARTMENTS = "All departments"
 
-MEMBER_COLUMNS = ("Member", "Department", "Grand Total", "Regular Days",
-                  "Absent days", "Days Reported", "Average")
-DEVIATION_COLUMNS = ("Kind", "Subject", "Detail")
+# (heading, initial pixel width). Names need room; numbers do not.
+MEMBER_COLUMNS: tuple[tuple[str, int], ...] = (
+    ("Member", 170), ("Department", 170), ("Grand Total", 100),
+    ("Regular Days", 100), ("Absent days", 100), ("Days Reported", 110),
+    ("Average", 90), ("Billable", 90), ("Non-Billable", 110),
+)
+DEVIATION_COLUMNS: tuple[tuple[str, int], ...] = (
+    ("Kind", 200), ("Subject", 220), ("Detail", 700),
+)
+
+
+class SummaryBox(QFrame):
+    """One labelled figure. Used for the billable / non-billable split."""
+
+    def __init__(self, label: str, colour: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("summaryBox")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self._caption = QLabel(label)
+        self._caption.setObjectName("summaryCaption")
+        self._value = QLabel("—")
+        self._value.setObjectName("summaryValue")
+        self._value.setStyleSheet(f"color: {colour}; font-size: 17px; font-weight: bold;")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(2)
+        layout.addWidget(self._caption)
+        layout.addWidget(self._value)
+
+    def set_value(self, text: str) -> None:
+        self._value.setText(text)
+
+    def value_text(self) -> str:
+        return self._value.text()
 
 
 class PreviewPane(QWidget):
-    """Member grid plus the full deviation list."""
+    """Member grid, billable split, department filter, and the deviation list."""
+
+    department_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._report: WeeklyReport | None = None
+        self._state: AppState | None = None
+        self._applying = False
 
         self.heading = QLabel("No report yet — run a pull to see the preview.")
+        self.heading.setObjectName("previewHeading")
+
+        self.department_filter = QComboBox()
+        self.department_filter.addItem(ALL_DEPARTMENTS)
+        self.department_filter.setMinimumWidth(200)
+        self.department_filter.currentTextChanged.connect(self._on_department_changed)
+
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(self.heading, 1)
+        filter_row.addWidget(QLabel("Department:"))
+        filter_row.addWidget(self.department_filter)
+
+        self.total_box = SummaryBox("Total hours", "#5a6070")
+        self.billable_box = SummaryBox("Billable", palette.BRAND)
+        self.nonbillable_box = SummaryBox("Non-billable", "#8a6a4a")
+        boxes = QHBoxLayout()
+        boxes.setSpacing(12)
+        for box in (self.total_box, self.billable_box, self.nonbillable_box):
+            box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            boxes.addWidget(box)
+
         self.members = _table(MEMBER_COLUMNS)
         self.deviations = _table(DEVIATION_COLUMNS)
         self.deviation_heading = QLabel("Deviations")
+        self.deviation_heading.setObjectName("deviationHeading")
 
-        split = QSplitter(Qt.Orientation.Vertical)
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
         upper, lower = QWidget(), QWidget()
         upper_layout, lower_layout = QVBoxLayout(upper), QVBoxLayout(lower)
-        for lay in (upper_layout, lower_layout):
-            lay.setContentsMargins(0, 0, 0, 0)
+        for layout in (upper_layout, lower_layout):
+            layout.setContentsMargins(0, 0, 0, 0)
         upper_layout.addWidget(self.members)
         lower_layout.addWidget(self.deviation_heading)
         lower_layout.addWidget(self.deviations)
-        split.addWidget(upper)
-        split.addWidget(lower)
+        self.splitter.addWidget(upper)
+        self.splitter.addWidget(lower)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
+        # Neither pane may collapse to nothing: a hidden deviation panel hides the
+        # warnings the panel exists for, and a hidden grid makes the window
+        # pointless. Qt would otherwise happily let a drag close one entirely.
+        self.splitter.setChildrenCollapsible(False)
+        upper.setMinimumHeight(140)
+        lower.setMinimumHeight(90)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(self.heading)
-        layout.addWidget(split)
+        layout.addLayout(filter_row)
+        layout.addLayout(boxes)
+        layout.addWidget(self.splitter, 1)
 
-    # ------------------------------------------------------------------ render
+    # ------------------------------------------------------------------ state
+
+    def set_state(self, state: AppState) -> None:
+        self._state = state
 
     def show_report(self, report: WeeklyReport) -> None:
         self._report = report
+        self._refresh_departments(report)
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Repaint from the report and the current department filter."""
+        report = self._report
+        if report is None:
+            return
+        members = (self._state.visible_members(report) if self._state is not None
+                   else list(report.members))
         threshold = (report.settings_used.red_threshold
                      if report.settings_used is not None else 7.0)
-        self.heading.setText(
-            f"{week_label(report.window)} — {len(report.members)} member(s), "
-            f"{len(report.departments)} department(s)")
 
-        rows = report.members
-        self.members.setRowCount(len(rows))
-        for row, member in enumerate(rows):
+        scope = (self._state.view_department
+                 if self._state is not None and self._state.view_department else None)
+        self.heading.setText(
+            f"{week_label(report.window)} — {len(members)} member(s)"
+            + (f" in {scope}" if scope else
+               f", {len(report.departments)} department(s)"))
+
+        self._fill_members(members, threshold)
+        self._fill_summary(members, report)
+        self._fill_deviations(report)
+
+    # ----------------------------------------------------------------- filling
+
+    def _fill_members(self, members, threshold: float) -> None:
+        self.members.setRowCount(len(members))
+        for row, member in enumerate(members):
             average = member.average
-            cells = [
-                member.username,
-                member.department,
-                f"{member.grand_total:.2f}",
-                f"{member.regular_days:.2f}",
-                f"{member.absent_days:.2f}",
-                f"{member.days_reported:.2f}",
-                # A fully absent member is N/A, never 0.00. Showing a zero would
-                # read as "logged nothing" and invite a wrong conversation about
-                # a real person who was on approved leave.
+            flagged = average is not None and average < threshold
+            values = (
+                member.username, member.department,
+                f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
+                f"{member.absent_days:.2f}", f"{member.days_reported:.2f}",
+                # A fully absent member is N/A, never 0.00 -- a zero reads as
+                # "logged nothing" and invites a wrong conversation about someone
+                # who was on approved leave.
                 NA if average is None else f"{average:.4f}",
-            ]
-            for column, text in enumerate(cells):
+                f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
+            )
+            for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
-                if average is not None and average < threshold:
+                if column >= 2:
+                    # Pass the flag, not int(): the int overload is deprecated
+                    # in PySide6 6.11 and emitted 1,100+ warnings per suite run,
+                    # which would mask a real one.
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                          | Qt.AlignmentFlag.AlignVCenter)
+                if flagged:
                     item.setBackground(QBrush(QColor(palette.RED_FLAG_BG)))
                     item.setForeground(QBrush(QColor(palette.RED_FLAG_FG)))
                 self.members.setItem(row, column, item)
 
+    def _fill_summary(self, members, report: WeeklyReport) -> None:
+        billable = sum(m.billable_hours for m in members)
+        nonbillable = sum(m.nonbillable_hours for m in members)
+        total = billable + nonbillable
+        share = (100.0 * billable / total) if total else 0.0
+        self.total_box.set_value(f"{total:,.2f}")
+        self.billable_box.set_value(f"{billable:,.2f}  ({share:.1f}%)")
+        self.nonbillable_box.set_value(f"{nonbillable:,.2f}  ({100 - share:.1f}%)")
+
+    def _fill_deviations(self, report: WeeklyReport) -> None:
         deviations = report.deviations
         self.deviation_heading.setText(f"Deviations ({len(deviations)})")
-        # No cap. The live runs produced 94-102, including five people whose
-        # hours were silently excluded -- truncating here would let a wrong
-        # report ship unnoticed.
+        # No cap. The live runs produced 94-111, including five people whose hours
+        # were silently excluded -- truncating here would let a wrong report ship.
         self.deviations.setRowCount(len(deviations))
         for row, deviation in enumerate(deviations):
             for column, text in enumerate(
                     (deviation.kind, deviation.subject, deviation.detail)):
                 self.deviations.setItem(row, column, QTableWidgetItem(text))
+
+    # ------------------------------------------------------------------ filter
+
+    def _refresh_departments(self, report: WeeklyReport) -> None:
+        self._applying = True
+        try:
+            current = self.department_filter.currentText()
+            self.department_filter.clear()
+            self.department_filter.addItem(ALL_DEPARTMENTS)
+            for dept in report.departments:
+                self.department_filter.addItem(dept.name or "(no department)")
+            index = self.department_filter.findText(current)
+            self.department_filter.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            self._applying = False
+
+    def _on_department_changed(self, text: str) -> None:
+        if self._applying or self._state is None:
+            return
+        self._state.set_view_department(None if text == ALL_DEPARTMENTS else text)
+        self.refresh()
+        self.department_changed.emit()
 
     # ------------------------------------------------------------------ probes
 
@@ -114,20 +246,42 @@ class PreviewPane(QWidget):
         return self.members.rowCount()
 
     def cell_text(self, row: int, column_name: str) -> str:
-        item = self.members.item(row, MEMBER_COLUMNS.index(column_name))
+        names = [name for name, _ in MEMBER_COLUMNS]
+        item = self.members.item(row, names.index(column_name))
         return "" if item is None else item.text()
 
     def is_flagged(self, row: int) -> bool:
-        """Whether the row carries the workbook's flagged-cell colours."""
-        item = self.members.item(row, MEMBER_COLUMNS.index("Average"))
+        names = [name for name, _ in MEMBER_COLUMNS]
+        item = self.members.item(row, names.index("Average"))
         if item is None:
             return False
         return item.background().color().name().lower() == palette.RED_FLAG_BG
 
 
-def _table(columns: tuple[str, ...]) -> QTableWidget:
+def _table(columns: tuple[tuple[str, int], ...]) -> QTableWidget:
     table = QTableWidget(0, len(columns))
-    table.setHorizontalHeaderLabels(list(columns))
+    table.setHorizontalHeaderLabels([name for name, _ in columns])
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setAlternatingRowColors(True)
+    table.verticalHeader().setVisible(False)
+
+    header = table.horizontalHeader()
+    # Interactive so the user can widen a column to read it. The previous
+    # Stretch-everything behaviour squashed the member name into unreadability on
+    # a narrow window, which is the complaint this fixes.
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    for index, (_, width) in enumerate(columns):
+        table.setColumnWidth(index, width)
+    # Let a CONTENT column absorb the slack, not the last numeric one.
+    # setStretchLastSection(True) gave "Non-Billable" a ~480px empty band on a
+    # wide window while "Department" stayed squeezed and wrapped onto two lines.
+    header.setStretchLastSection(False)
+    stretch_index = next(
+        (i for i, (name, _) in enumerate(columns) if name in ("Department", "Detail")),
+        len(columns) - 1)
+    header.setSectionResizeMode(stretch_index, QHeaderView.ResizeMode.Stretch)
+    # Scroll rather than squash when the window is narrower than the columns.
+    table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     return table

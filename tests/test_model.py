@@ -68,3 +68,21 @@ def test_report_model_holds_departments_and_window():
     assert rep.departments[0].members[0].username == "x"
     assert rep.deviations == []
     assert rep.prior_week_labels == []
+
+
+def test_the_version_is_read_from_one_place():
+    """The header subtitle, the splash and the PDF footer all read wtr.__version__.
+    A hard-coded copy anywhere would drift and misreport what produced a report."""
+    import re
+    from pathlib import Path
+
+    from wtr import __version__
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__), __version__
+
+    root = Path(__file__).parent.parent
+    for module in ("wtr/gui/main_window.py", "wtr/gui/splash.py"):
+        source = (root / module).read_text(encoding="utf-8")
+        assert "__version__" in source, f"{module} should read the shared version"
+        assert f'"{__version__}"' not in source, \
+            f"{module} hard-codes the version instead of importing it"

@@ -421,3 +421,101 @@ def test_an_excluded_member_with_no_hours_is_not_flagged():
                          monday=monday, settings=Settings())
     assert not [d for d in report.deviations
                 if d.kind == "excluded_member_logged_hours"]
+
+
+# --- billable split ------------------------------------------------------
+
+def _split_report(**kw):
+    """One billable-heavy member and one wholly non-billable member."""
+    from datetime import timedelta
+
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LedgerRow, RosterEntry as RE, Settings as S
+
+    monday = date(2026, 1, 26)
+    rows = []
+    for d in range(6):
+        rows.append(LedgerRow("moretti", monday + timedelta(days=d), 5.0, billable=True))
+        rows.append(LedgerRow("moretti", monday + timedelta(days=d), 2.5, billable=False))
+        rows.append(LedgerRow("slena", monday + timedelta(days=d), 6.0, billable=False))
+    defaults = dict(ledger_rows=rows, leaves=[], calendar_entries=[],
+                    roster=[RE("moretti", "K", "Development"), RE("slena", "S", "SQA")],
+                    monday=monday, settings=S())
+    defaults.update(kw)
+    return build_report(**defaults)
+
+
+def test_every_member_split_reconciles_with_their_grand_total():
+    """Drift here means hours vanished from one side or were double-counted, and
+    the Grand Total is a figure the team already trusts."""
+    for m in _split_report().members:
+        assert (m.billable_hours + m.nonbillable_hours
+                == pytest.approx(m.grand_total)), m.username
+
+
+def test_the_split_values_are_right_not_merely_self_consistent():
+    """A split of (grand_total, 0) would reconcile and still be wrong."""
+    by_name = {m.username: m for m in _split_report().members}
+    assert by_name["moretti"].billable_hours == pytest.approx(30.0)     # 5.0 x 6
+    assert by_name["moretti"].nonbillable_hours == pytest.approx(15.0)  # 2.5 x 6
+    assert by_name["slena"].billable_hours == pytest.approx(0.0)
+    assert by_name["slena"].nonbillable_hours == pytest.approx(36.0)
+
+
+def test_department_totals_reconcile_and_derive_from_members():
+    report = _split_report()
+    for dept in report.departments:
+        assert (dept.billable_hours + dept.nonbillable_hours
+                == pytest.approx(dept.grand_total)), dept.name
+        assert dept.billable_hours == pytest.approx(
+            sum(m.billable_hours for m in dept.members))
+
+
+def test_company_totals_reconcile_with_the_report_grand_total():
+    report = _split_report()
+    assert (report.billable_total + report.nonbillable_total
+            == pytest.approx(report.grand_total))
+    assert report.billable_total == pytest.approx(30.0)
+
+
+def test_the_split_covers_only_the_selected_people():
+    """The user asked for the split over the people chosen for the report, not
+    the whole company."""
+    report = _split_report(selected={"moretti"})
+    assert [m.username for m in report.members] == ["moretti"]
+    assert report.billable_total == pytest.approx(30.0)
+    assert report.nonbillable_total == pytest.approx(15.0)
+
+
+def test_hours_outside_the_window_are_not_in_the_split():
+    """The export carries the whole year; only this week's hours belong here."""
+    from datetime import timedelta
+
+    from wtr.core.model import LedgerRow
+
+    monday = date(2026, 1, 26)
+    rows = [LedgerRow("moretti", monday, 5.0, billable=True),
+            LedgerRow("moretti", monday - timedelta(days=30), 99.0, billable=True)]
+    report = _split_report(ledger_rows=rows)
+    moretti = [m for m in report.members if m.username == "moretti"][0]
+    assert moretti.billable_hours == pytest.approx(5.0)
+
+
+def test_an_alias_lands_on_one_person_in_the_split_too():
+    """Duarte.Patel and A.Patel are one person. If the split resolved aliases
+    differently from hours_grid, someone's split would contradict their own
+    Grand Total."""
+    from wtr.core.assemble import build_report
+    from wtr.core.model import LedgerRow, RosterEntry as RE, Settings as S
+
+    monday = date(2026, 1, 26)
+    report = build_report(
+        ledger_rows=[LedgerRow("Duarte.Patel", monday, 4.0, billable=True),
+                     LedgerRow("A.Patel", monday, 3.0, billable=False)],
+        leaves=[], calendar_entries=[],
+        roster=[RE("A.Patel", "Duarte Patel", "CSQA", aliases=("Duarte.Patel",))],
+        monday=monday, settings=S())
+    patel = report.members[0]
+    assert patel.billable_hours == pytest.approx(4.0)
+    assert patel.nonbillable_hours == pytest.approx(3.0)
+    assert patel.billable_hours + patel.nonbillable_hours == pytest.approx(patel.grand_total)

@@ -154,3 +154,110 @@ def test_windows_inside_coverage_are_not_flagged():
     assert windows_outside_coverage(date(2026, 7, 6), today) == []
     # January, where the four windows straddle the two available reports.
     assert windows_outside_coverage(date(2026, 1, 5), today) == []
+
+
+# --- deviation scoping and aggregation -----------------------------------
+
+def _dev(kind, subject, detail="unreadable DURATION ''"):
+    from wtr.core.model import Deviation
+    return Deviation(kind, subject, detail)
+
+
+def test_deviations_outside_the_reported_windows_are_dropped():
+    """A July report must not surface January's data problems.
+
+    Measured on a real Jul 27 - Aug 1 run: 84 of 111 deviations were
+    bad_duration and only 6 fell inside the four reported windows. 93% noise
+    trains the operator to ignore the panel that stands between them and
+    shipping a wrong report.
+    """
+    from wtr.portal.ledger import scope_deviations_to_windows
+
+    monday = date(2026, 7, 27)
+    keep = _dev("bad_duration", "quinlan 2026-07-28")
+    drop = _dev("bad_duration", "quinlan 2026-01-07")
+    kept = scope_deviations_to_windows([keep, drop], monday)
+    assert [d.subject for d in kept] == ["quinlan 2026-07-28"]
+
+
+def test_a_deviation_in_a_prior_history_window_is_kept():
+    """The report covers four windows, not one. A problem three weeks back still
+    moves an O/P/Q column and must stay visible."""
+    from wtr.portal.ledger import scope_deviations_to_windows
+
+    monday = date(2026, 7, 27)
+    third_window_back = _dev("bad_duration", "quinlan 2026-07-08")
+    assert scope_deviations_to_windows([third_window_back], monday) == [third_window_back]
+
+
+def test_the_sunday_before_a_window_is_not_covered():
+    """Sunday hours are excluded from the six day columns by design, so a Sunday
+    date is genuinely outside the reported window."""
+    from wtr.portal.ledger import scope_deviations_to_windows
+
+    sunday = _dev("bad_duration", "quinlan 2026-07-26")      # Sun before Mon 27th
+    assert scope_deviations_to_windows([sunday], date(2026, 7, 27)) == []
+
+
+def test_a_deviation_with_no_parseable_date_is_always_kept():
+    """bad_task_date and missing_user carry no date. Something we cannot place is
+    a reason to look, never a reason to hide it."""
+    from wtr.portal.ledger import scope_deviations_to_windows
+
+    unplaceable = [_dev("bad_task_date", "quinlan row 4127", "unparseable TASK_DATE"),
+                   _dev("missing_user", "row 91", "blank UserName; row skipped"),
+                   _dev("empty_export", "report 84", "the export had no rows")]
+    assert scope_deviations_to_windows(unplaceable, date(2026, 7, 27)) == unplaceable
+
+
+def test_identical_deviations_aggregate_with_a_visible_count():
+    """quinlan really had four blank entries on 2026-07-10. That is one thing to
+    look at, not four lines to scroll past."""
+    from wtr.portal.ledger import aggregate_deviations
+
+    same = [_dev("bad_duration", "quinlan 2026-07-10") for _ in range(4)]
+    out = aggregate_deviations(same)
+    assert len(out) == 1
+    assert "4" in out[0].detail
+
+
+def test_aggregation_keeps_genuinely_different_deviations_apart():
+    """Collapsing too eagerly would hide a second person's problem."""
+    from wtr.portal.ledger import aggregate_deviations
+
+    out = aggregate_deviations([
+        _dev("bad_duration", "quinlan 2026-07-10"),
+        _dev("bad_duration", "vance 2026-07-10"),
+        _dev("bad_leave_range", "quinlan 2026-07-10", "to_date precedes from_date"),
+    ])
+    assert len(out) == 3
+
+
+def test_aggregation_preserves_first_seen_order():
+    """The log is read top to bottom; reordering it on every run makes diffing
+    two weeks impossible."""
+    from wtr.portal.ledger import aggregate_deviations
+
+    out = aggregate_deviations([
+        _dev("bad_duration", "a 2026-07-10"),
+        _dev("bad_duration", "b 2026-07-10"),
+        _dev("bad_duration", "a 2026-07-10"),
+    ])
+    assert [d.subject for d in out] == ["a 2026-07-10", "b 2026-07-10"]
+
+
+def test_a_single_occurrence_gets_no_count_suffix():
+    """A bare '(x1)' on every line would be noise of a different kind."""
+    from wtr.portal.ledger import aggregate_deviations
+
+    out = aggregate_deviations([_dev("bad_duration", "quinlan 2026-07-10")])
+    assert "x1" not in out[0].detail and "occurrences" not in out[0].detail
+
+
+def test_reported_window_dates_covers_exactly_four_mon_to_sat_weeks():
+    from wtr.portal.ledger import reported_window_dates
+
+    covered = reported_window_dates(date(2026, 7, 27))
+    assert len(covered) == 24                        # 4 windows x 6 days
+    assert max(covered) == date(2026, 8, 1)          # Sat of the current week
+    assert min(covered) == date(2026, 7, 6)          # Mon of the third window back

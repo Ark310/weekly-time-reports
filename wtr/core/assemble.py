@@ -23,7 +23,8 @@ from wtr.core.calendar import (
     week_label, week_window,
 )
 from wtr.core.metrics import (
-    hours_grid, member_row, occurrence_and_average, sunday_hours,
+    billable_split, hours_grid, member_row, occurrence_and_average,
+    sunday_hours,
 )
 from wtr.core.model import (
     CalendarEntry, DeptRow, Deviation, LeaveRecord, LedgerRow, MemberRow,
@@ -205,6 +206,7 @@ def build_report(
     notify("current week", 0)
     grid, grid_devs = hours_grid(ledger_rows, window, alias_map)
     grid_devs.extend(_excluded_with_hours_deviations(roster, grid))
+    split = billable_split(ledger_rows, window, alias_map)
     holidays = holiday_dates(window, calendar_entries, settings)
     absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
     reg = regular_days(window, calendar_entries, settings)
@@ -212,11 +214,18 @@ def build_report(
     # --- member rows, grouped by department
     by_dept: dict[str, list[MemberRow]] = defaultdict(list)
     for entry in active:
-        by_dept[entry.department].append(member_row(
+        member = member_row(
             entry.username, entry.department,
             grid.get(entry.username, {}), absences.get(entry.username, {}),
             reg.value, settings,
-        ))
+        )
+        # Attach the billable split. DeptRow and WeeklyReport derive their
+        # totals from these, so the split reconciles with the Grand Total by
+        # construction rather than by a second summation that could drift.
+        billable, nonbillable = split.get(entry.username, (0.0, 0.0))
+        member.billable_hours = billable
+        member.nonbillable_hours = nonbillable
+        by_dept[entry.department].append(member)
 
     # --- history: three prior windows through the identical pipeline
     windows_before = prior_windows(monday, count=HISTORY_WINDOW_COUNT)

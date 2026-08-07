@@ -453,3 +453,97 @@ def test_a_plain_oserror_with_no_winerror_on_replace_propagates_untranslated(
     assert not isinstance(exc.value, WorkbookLocked)
     assert target.read_bytes() == b"PREVIOUS GOOD WORKBOOK"
     assert [p.name for p in tmp_path.iterdir()] == ["wb.xlsx"]
+
+
+# --- billable split in the workbook --------------------------------------
+
+def _billable_report():
+    from datetime import timedelta
+    rows = []
+    for d in range(6):
+        rows.append(LedgerRow("oakes", JAN26 + timedelta(days=d), 5.0, billable=True))
+        rows.append(LedgerRow("oakes", JAN26 + timedelta(days=d), 2.0, billable=False))
+        rows.append(LedgerRow("slena", JAN26 + timedelta(days=d), 6.0, billable=False))
+    return sample_report(ledger_rows=rows)
+
+
+def test_existing_columns_have_not_moved(tmp_path):
+    """The team has saved filters, charts and cell references against these
+    letters. Shifting Grand Total or Average would break all of them silently."""
+    path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
+    wb = load_workbook(path)
+    ws = wb["General Report"]
+    expected = {"A": "Row Labels", "H": "Grand Total", "I": "Regular Days",
+                "J": "Absent days", "K": "Days Reported", "L": "Expected Hours",
+                "T": "Team Count"}
+    for letter, text in expected.items():
+        assert str(ws[f"{letter}2"].value).startswith(text[:10]), letter
+    wb.close()
+
+
+def test_the_billable_columns_are_added_after_the_existing_ones(tmp_path):
+    path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
+    wb = load_workbook(path)
+    ws = wb["General Report"]
+    assert ws["U2"].value == "Billable Hours"
+    assert ws["V2"].value == "Non-Billable Hours"
+    assert ws["U1"].value == "BILLABLE SPLIT"
+    wb.close()
+
+
+def test_member_billable_values_are_written(tmp_path):
+    path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
+    wb = load_workbook(path)
+    ws = wb["General Report"]
+    row = next(r for r in range(3, ws.max_row + 1)
+               if ws.cell(row=r, column=1).value == "oakes")
+    assert ws.cell(row=row, column=21).value == pytest.approx(30.0)   # U: 5.0 x 6
+    assert ws.cell(row=row, column=22).value == pytest.approx(12.0)   # V: 2.0 x 6
+    wb.close()
+
+
+def test_department_billable_cells_are_live_formulas_over_their_own_members(tmp_path):
+    """Auditable in Excel like M and T, not cached numbers the reader must trust."""
+    path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
+    wb = load_workbook(path, data_only=False)
+    ws = wb["General Report"]
+    dept_rows = [r for r in range(3, ws.max_row + 1)
+                 if isinstance(ws.cell(row=r, column=14).value, str)
+                 and str(ws.cell(row=r, column=14).value).startswith("=M")]
+    assert dept_rows, "expected at least one department row"
+    for r in dept_rows:
+        u = str(ws.cell(row=r, column=21).value)
+        assert u.startswith("=SUM(U") and f"U{r}" not in u, \
+            "a department must sum its members, never include its own row"
+    wb.close()
+
+
+def test_the_grand_total_billable_sums_member_rows_not_department_subtotals(tmp_path):
+    """Summing the department subtotals would double-count if a department row
+    were ever inside another range."""
+    path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
+    wb = load_workbook(path, data_only=False)
+    ws = wb["General Report"]
+    total_row = next(r for r in range(3, ws.max_row + 1)
+                     if ws.cell(row=r, column=1).value == "Grand Total")
+    formula = str(ws.cell(row=total_row, column=21).value)
+    assert formula.startswith("=SUM(U")
+    assert f"U{total_row}" not in formula
+    wb.close()
+
+
+def test_the_split_written_to_the_sheet_reconciles_with_the_grand_total(tmp_path):
+    """Evaluated from the sheet's own numbers, not from the model -- a renderer
+    that wrote the wrong cells would still pass a model-only check."""
+    report = _billable_report()
+    path = write_workbook(report, tmp_path / "wb.xlsx")
+    wb = load_workbook(path)
+    ws = wb["General Report"]
+    for member in report.members:
+        row = next(r for r in range(3, ws.max_row + 1)
+                   if ws.cell(row=r, column=1).value == member.username)
+        u = ws.cell(row=row, column=21).value or 0.0
+        v = ws.cell(row=row, column=22).value or 0.0
+        h = ws.cell(row=row, column=8).value or 0.0
+        assert u + v == pytest.approx(h, abs=0.01), member.username
+    wb.close()

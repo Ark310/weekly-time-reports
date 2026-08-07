@@ -254,3 +254,98 @@ def test_default_run_passes_the_actual_current_date_as_today(tmp_path, monkeypat
     run(["--output", str(tmp_path)], fetcher=fetcher, today=date(2027, 1, 6))
     assert seen["today"] == date(2027, 1, 6)
     assert seen["mon"] == date(2026, 12, 28)      # last complete week
+
+
+# --- --pdf and --headless-email -------------------------------------------
+
+def _fetcher_for(monday):
+    from datetime import timedelta
+
+    from wtr.core.model import LedgerRow
+    from wtr.portal.roster import CONTOSO, PortalUser
+
+    def fetcher(settings, mon, today):
+        rows = [LedgerRow("moretti", monday + timedelta(days=d), 7.5, billable=True)
+                for d in range(6)]
+        return (rows, rows, [], [],
+                [PortalUser("moretti", "Moretti Zion", CONTOSO, True)],
+                [], [{"UserName": "moretti", "DURATION": "7.5"}])
+    return fetcher
+
+
+def test_the_pdf_flag_writes_a_pdf_beside_the_workbook(tmp_path):
+    from datetime import date
+
+    monday = date(2026, 1, 26)
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path), "--pdf"],
+               fetcher=_fetcher_for(monday), today=date(2026, 2, 4))
+    assert code == 0
+    assert len(list(tmp_path.rglob("*.xlsx"))) == 1
+    pdfs = list(tmp_path.rglob("*.pdf"))
+    assert len(pdfs) == 1
+    assert pdfs[0].read_bytes()[:5] == b"%PDF-"
+    assert pdfs[0].stem == list(tmp_path.rglob("*.xlsx"))[0].stem
+
+
+def test_no_pdf_is_written_without_the_flag(tmp_path):
+    from datetime import date
+
+    run(["--week", "2026-01-26", "--output", str(tmp_path)],
+        fetcher=_fetcher_for(date(2026, 1, 26)), today=date(2026, 2, 4))
+    assert list(tmp_path.rglob("*.pdf")) == []
+
+
+def test_headless_email_refuses_when_no_recipients_are_configured(tmp_path, capsys):
+    """A scheduled run that silently sends to nobody would look like success while
+    the report never arrives. The exit code is the only signal the task gives."""
+    from datetime import date
+
+    code = run(["--week", "2026-01-26", "--output", str(tmp_path),
+                "--headless-email"],
+               fetcher=_fetcher_for(date(2026, 1, 26)), today=date(2026, 2, 4))
+    assert code == 1
+    assert "recipient" in capsys.readouterr().err.lower()
+    # Both outputs are still produced -- the send failing must not lose the work.
+    assert len(list(tmp_path.rglob("*.xlsx"))) == 1
+    assert len(list(tmp_path.rglob("*.pdf"))) == 1
+
+
+def test_headless_email_sends_both_attachments_to_the_configured_recipients(tmp_path):
+    """The whole unattended path, with the dispatcher stubbed -- no mail is sent."""
+    from datetime import date
+
+    from wtr.store import config as config_store
+
+    config_store.save({"username": "AbdulK",
+                       "email_recipients": ["user@contoso.example"]})
+
+    sent: list = []
+    import wtr.notify.outlook as outlook_mod
+    real_send = outlook_mod.send_report
+
+    def recording_send(**kw):
+        sent.append(kw)
+        return real_send(**kw, dispatcher=lambda message: None)
+
+    import wtr.cli as cli_mod
+    original = cli_mod._email_report
+
+    def patched(cfg, report, workbook_path, pdf_path, **kw):
+        outlook_mod.send_report = recording_send
+        try:
+            return original(cfg, report, workbook_path, pdf_path, **kw)
+        finally:
+            outlook_mod.send_report = real_send
+
+    cli_mod._email_report = patched
+    try:
+        code = run(["--week", "2026-01-26", "--output", str(tmp_path),
+                    "--headless-email"],
+                   fetcher=_fetcher_for(date(2026, 1, 26)), today=date(2026, 2, 4))
+    finally:
+        cli_mod._email_report = original
+
+    assert code == 0
+    assert sent, "send_report should have been called"
+    assert sent[0]["to"] == ["user@contoso.example"]
+    assert sorted(Path(p).suffix for p in sent[0]["attachments"]) == [".pdf", ".xlsx"]

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from wtr import __version__
 from wtr.core.assemble import build_report
 from wtr.core.calendar import monday_of, week_label, week_window
 from wtr.core.model import Settings
@@ -33,6 +34,12 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                              "defaults to the last complete week")
     parser.add_argument("--output", default=None,
                         help="output root; defaults to the configured output_root")
+    parser.add_argument("--pdf", action="store_true",
+                        help="also write a PDF of the same week beside the workbook")
+    parser.add_argument("--headless-email", action="store_true",
+                        help="write both outputs and email them to the configured "
+                             "recipients, then exit. What the weekly scheduled "
+                             "task runs; implies --pdf.")
     parser.add_argument("--show-browser", action="store_true",
                         help="run Chrome visibly instead of headless")
     return parser.parse_args(list(argv))
@@ -93,6 +100,43 @@ def _default_fetcher(settings: dict, monday: date, today: date):
     return rows, rows, leaves, calendar_entries, users, deviations, records
 
 
+def _email_report(cfg: dict, report, workbook_path, pdf_path, *,
+                  sender=None) -> int:
+    """Email the two outputs to the configured recipients. Returns an exit code.
+
+    Kept out of `run` so the unattended path has one obvious place to fail, and so
+    a send failure is reported as a non-zero exit rather than a traceback — the
+    scheduled task's exit code is the only signal anybody will see.
+    """
+    from wtr.core.calendar import week_label
+    from wtr.notify.outlook import default_body, default_subject, send_report
+
+    recipients = cfg.get("email_recipients") or []
+    if not recipients:
+        print("No email recipients configured; skipping the send. Set "
+              "email_recipients in ~/.contoso/wtr_settings.json.", file=sys.stderr)
+        return 1
+
+    week = week_label(report.window)
+    attachments = [p for p in (workbook_path, pdf_path) if p is not None]
+    try:
+        send_report(
+            to=recipients,
+            subject=cfg.get("email_subject") or default_subject(week, __version__),
+            body=default_body(
+                week=week, members=len(report.members),
+                billable=report.billable_total,
+                nonbillable=report.nonbillable_total,
+                deviations=len(report.deviations)),
+            attachments=attachments,
+            sender=sender or cfg.get("email_sender") or None)
+    except Exception as exc:                    # noqa: BLE001 - report and exit
+        print(f"Email failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Emailed {week} to {', '.join(recipients)}")
+    return 0
+
+
 def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
     args = parse_args(argv)
     today = today or date.today()
@@ -143,6 +187,17 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
     target = output_path(root, window)
     written = write_workbook(report, target, raw_records=records)
     print(f"Wrote {written}")
+
+    pdf_written = None
+    if args.pdf or args.headless_email:
+        from wtr.report.pdf_writer import write_pdf
+        pdf_written = write_pdf(report, target.with_suffix(".pdf"))
+        print(f"Wrote {pdf_written}")
+
+    if args.headless_email:
+        code = _email_report(cfg, report, written, pdf_written)
+        if code != 0:
+            return code
     print(f"{len(report.members)} members, "
           f"{len(report.departments)} departments, "
           f"{len(report.deviations)} deviation(s)")
