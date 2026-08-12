@@ -366,10 +366,10 @@ def test_a_never_enabled_decoy_does_not_win_over_the_real_button():
 def test_a_button_that_never_enables_raises_an_actionable_error():
     """The old failure named a 30s click timeout, which describes the symptom and
     not the cause. This has to say what being disabled means."""
-    from wtr.portal.ledger import wait_for_export_button
+    from wtr.portal.ledger import ExportNotReady, wait_for_export_button
 
     clock = _Clock()
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(ExportNotReady) as exc:
         wait_for_export_button(_Buttons(_Button(enabled_at=None)),
                                timeout_ms=10_000, sleep=clock.sleep, clock=clock)
     message = str(exc.value).lower()
@@ -404,12 +404,13 @@ def test_a_button_that_has_not_rendered_yet_is_waited_for_too():
     assert clock.now > 0
 
 
-def test_the_readiness_budget_is_far_longer_than_the_default_that_failed():
-    """The click that failed had the 30s context default. A margin under that
-    would reintroduce the same failure on a slow day."""
+def test_the_readiness_budget_clears_the_slowest_wait_measured():
+    """Measured live: the wait is client-side rendering, not the server, and it ran
+    69.5s / ~135s / ~165s / >180s across four observations. A budget near the top of
+    that spread fails on an ordinary slow day -- 180s already did."""
     from wtr.portal.ledger import READY_TIMEOUT_MS
 
-    assert READY_TIMEOUT_MS >= 120_000
+    assert READY_TIMEOUT_MS >= 400_000
 
 
 # --- readiness lives inside _open_report, so the retry loop covers it ------
@@ -450,3 +451,44 @@ def test_a_readiness_failure_propagates_out_of_open_report(monkeypatch):
     monkeypatch.setattr(ledger, "wait_for_export_button", refuse)
     with pytest.raises(RuntimeError, match="still disabled"):
         ledger._open_report(_Anything(), "https://portal", "R84")
+
+
+def test_a_readiness_timeout_is_not_retried(monkeypatch, tmp_path):
+    """The retry loop exists for a failed `Reports/84/execute`, which fails fast.
+    A readiness timeout has already spent its full budget on client-side rendering,
+    so retrying it would turn a ten-minute wait into thirty for the same answer."""
+    from wtr.portal import ledger
+
+    attempts = []
+
+    def never_ready(page, base, report_name):
+        attempts.append(report_name)
+        raise ledger.ExportNotReady("still disabled")
+
+    monkeypatch.setattr(ledger, "_open_report", never_ready)
+    browser = _Anything()
+    browser.base = "https://portal"
+
+    with pytest.raises(ledger.ExportNotReady):
+        ledger.export_report(browser, "R84", tmp_path)
+    assert len(attempts) == 1, f"readiness must be attempted once, not {len(attempts)}"
+
+
+def test_a_failure_to_open_the_report_is_still_retried(monkeypatch, tmp_path):
+    """The 500-then-200 flakiness recon recorded must keep its retries."""
+    from wtr.portal import ledger
+
+    attempts = []
+
+    def flaky(page, base, report_name):
+        attempts.append(report_name)
+        raise RuntimeError("Reports/84/execute returned 500")
+
+    monkeypatch.setattr(ledger, "_open_report", flaky)
+    monkeypatch.setattr(ledger.time, "sleep", lambda _s: None)
+    browser = _Anything()
+    browser.base = "https://portal"
+
+    with pytest.raises(RuntimeError, match="after 3 attempts"):
+        ledger.export_report(browser, "R84", tmp_path)
+    assert len(attempts) == 3

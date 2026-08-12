@@ -31,12 +31,32 @@ from wtr.core.model import Deviation, LedgerRow
 from wtr.core.normalize import rows_from_dicts
 from wtr.portal.browser import PortalBrowser
 
-# How long to wait for a report to finish executing and arm its Export CSV button.
-# The old code allowed 30s (the context default) and a real run exceeded it. Three
-# minutes is a six-fold margin over a wait that used to be enough, and with
-# export_report's three attempts it caps the worst case at about nine minutes
-# rather than the fifteen a 300s budget would allow.
-READY_TIMEOUT_MS = 180_000
+# How long to wait for the modal to arm its Export CSV button.
+#
+# Measured live on 2026-08-12, and the numbers are the whole reason this constant
+# is so large. The server is not the problem: `Reports/84/execute` answered
+# **200 in 2.9s**. The wait is all client-side -- the Angular app decrypting the
+# AES-GCM envelope and processing every row of a report that returns the full set
+# in one response. Four timings of that wait:
+#
+#     69.5s (warm)   ~135s   ~165s   >180s (timed out)
+#
+# So the old 30s context default could never have worked, and 180s sits right in
+# the middle of the real distribution. 600s is ~3.6x the slowest wait observed.
+#
+# This grows every week: "YTD" was 36,929 rows in July and 38,659 in August. The
+# durable fix is a date-bounded report on the portal side, not a bigger number
+# here -- see docs/PHASE2-HANDOFF.md.
+READY_TIMEOUT_MS = 600_000
+
+class ExportNotReady(RuntimeError):
+    """The modal never armed its Export CSV button.
+
+    Distinct from every other failure in this module because it must NOT be
+    retried: the wait is client-side rendering, which is deterministic work, so a
+    retry pays the same two-to-three minutes over again and fails the same way.
+    """
+
 
 REPORT_YTD = "Time Ledger Review (YTD)"
 REPORT_LAST_YEAR = "Time Ledger Review (Last Year)"
@@ -193,7 +213,7 @@ def aggregate_deviations(deviations: Iterable[Deviation]) -> list[Deviation]:
 
 
 def wait_for_export_button(buttons, *, timeout_ms: int = READY_TIMEOUT_MS,
-                           poll_ms: int = 500, probe_ms: int = 2_000,
+                           poll_ms: int = 2_000, probe_ms: int = 2_000,
                            sleep=None, clock=time.monotonic):
     """Return an **enabled** "Export CSV" button, waiting for the report to finish.
 
@@ -230,7 +250,7 @@ def wait_for_export_button(buttons, *, timeout_ms: int = READY_TIMEOUT_MS,
                 # failure: the next poll re-resolves it.
                 continue
         if clock() >= deadline:
-            raise RuntimeError(
+            raise ExportNotReady(
                 f"the report's Export CSV button was still disabled after "
                 f"{timeout_ms // 1000}s. That means the report had not finished "
                 f"executing, or it returned no rows at all.")
@@ -280,6 +300,12 @@ def export_report(browser: PortalBrowser, report_name: str,
             try:
                 export_button = _open_report(page, browser.base, report_name)
                 break
+            except ExportNotReady:
+                # Deliberately not retried. The retry below exists for a failed
+                # execute call, which fails fast; this one has already spent its
+                # full budget waiting on client-side rendering, and repeating that
+                # would triple a ten-minute wait to reach the same answer.
+                raise
             except Exception as exc:            # noqa: BLE001 - retry then re-raise
                 last_error = exc
                 time.sleep(2 * (attempt + 1))

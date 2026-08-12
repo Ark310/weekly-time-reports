@@ -346,3 +346,76 @@ and stops managing a column the user has dragged.
 - The last-run cache stores window-filtered **inputs**, not a finished report, and
   rebuilds through `build_report`. A restored report is therefore what today's code
   computes, not remembered numbers that could drift from it.
+
+
+---
+
+# v0.0.4 — the Export CSV timeout, measured (2026-08-12)
+
+A run died with `Locator.click: Timeout 30000ms exceeded` on
+`button:has-text("Export CSV")`, whose call log showed the locator resolving to
+`<button disabled ...>` and 55 rounds of "element is not enabled".
+
+## It is client-side rendering, not the portal
+
+Measured live against report 84:
+
+| what | when |
+|---|---|
+| `Reports/84/execute` request fired | 0.1s after the View Data click |
+| its response | **2.9s, status 200** |
+| Export CSV became enabled | **69.5s** (warm run) |
+
+The server is not slow. The wait is the Angular app decrypting the AES-GCM
+envelope and processing a report that returns its **full result set in one
+response**. Four observations of that wait: **69.5s / ~135s / ~165s / >180s**.
+
+So 30s could never have worked, and a 180s budget sits inside the real spread —
+it passed at 153.4s and 184.6s total and failed at 191.8s on separate attempts.
+`READY_TIMEOUT_MS` is 600s, about 3.6x the slowest wait seen. End-to-end export
+then took **87.3s** for 7.1 MB / 39,549 records.
+
+## Diagnostics worth keeping for next time
+
+- **`wait_for(state="hidden")` is satisfied by an ABSENT element.** The old
+  readiness check was `get_by_text("Loading...").wait_for(state="hidden")`, which
+  passed instantly whenever that text never appeared. It was the only readiness
+  check in `_open_report`, so a report that had not finished sailed through and
+  failed 30s later at the click — *outside* the retry loop, defeating the retry
+  that exists for the 500-then-200 flakiness.
+- The modal carries exactly **one** Export CSV button, so `.first` was not picking
+  a decoy. It also carries `Close` and `Refresh`, and **`Refresh` is disabled too**
+  while loading — two disabled buttons and an empty grid is the "still rendering"
+  signature. There is no parameter form and no "no data" message.
+- No JS errors, no failed requests, nothing on the console. Silence here means
+  "still working", not "broken".
+- Probing `is_enabled()` needs the page's main thread, which is *blocked* during
+  this work, so probes time out. That is why the probe has a short timeout and a
+  timeout counts as "not ready" rather than as a failure.
+
+## Retrying this wait is wrong, and the code now refuses to
+
+`ExportNotReady` is not retried. The retry loop exists for a failed execute call,
+which fails in seconds; the readiness wait has already spent its budget on
+deterministic client-side work, so a retry pays the same two-to-three minutes to
+reach the same answer — and would turn a 10-minute ceiling into 30.
+
+## This gets worse every week — the durable fix is on the portal side
+
+"YTD" grows all year: **36,929 rows (July) -> 38,659 (August) -> 39,549 now.** At
+roughly a thousand rows a week that is ~65,000 by late December, and if render time
+scales with rows the wait lands near 270s — still inside the 600s budget, but the
+trend only goes one way, and it resets every January.
+
+**Recommendation: ask whoever owns report 84 for a date-bounded variant** (the tool
+only ever needs four weeks, plus Last Year for a January run). A report returning
+~5,000 rows instead of 40,000 would make this step effectively instant and remove a
+class of failure rather than widening a timeout around it.
+
+## Known rough edge
+
+The export step is now a 90s-to-3-minute wait per report, with up to two reports per
+run, and the GUI's progress log does not move during it. It is not hung, but it
+looks it. Surfacing a "still waiting, Ns" line would mean threading a callback
+through `wait_for_export_button` -> `_open_report` -> `export_report` ->
+`fetch_ledger` -> the worker's progress signal.
