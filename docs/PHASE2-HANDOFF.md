@@ -501,3 +501,29 @@ A second trap sat behind it: **PyInstaller's windowed mode leaves `sys.stdout` a
 died on its first `print` with an AttributeError nobody would ever see. Streams are
 now pointed at `~/.contoso/headless.log`, which doubles as the only record an
 unattended run leaves behind.
+
+
+## v0.0.6 — the routing fix that only the frozen exe could catch
+
+The v0.0.5 entry point called `wtr.cli.main(argv)`. **`wtr.cli.main` takes no
+arguments** and reads `sys.argv` itself; `wtr.cli.run(argv)` is the one that takes
+argv. The frozen exe died with `main() takes 0 positional arguments but 1 was
+given` — and the unit test for that very routing had **stubbed `wtr.cli.main` with a
+fake that accepted an argument**, so it passed. A test that mocks the seam it exists
+to verify proves nothing about that seam. The test now drives the real CLI with
+`--help` and asserts argparse ran; restoring the defect fails it.
+
+**A windowed PyInstaller build turns any escaping exception into a MODAL dialog.**
+Observed: "Unhandled exception in script" blocked a foreground run past a 180s
+timeout. For the weekly task that is the worst outcome available — it would block
+for ever behind a box nobody is logged in to see, so the run would neither finish
+nor fail, and Task Scheduler would report it still running. The CLI path now logs
+any traceback to `~/.contoso/headless.log` and exits 1. `SystemExit` still
+propagates, so `--help` and `--version` stay successes.
+
+Correction to the v0.0.5 note: the `sys.stdout is None` guard **did not fire** on
+this build — the streams exist. It was not the cause of anything; it stays only
+because PyInstaller's behaviour varies with version and build flags.
+
+Verified against the rebuilt exe: `--help` prints the usage and exits cleanly with
+no dialog and no crash log; a plain double-click still opens the window.
