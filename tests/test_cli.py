@@ -349,3 +349,79 @@ def test_headless_email_sends_both_attachments_to_the_configured_recipients(tmp_
     assert sent, "send_report should have been called"
     assert sent[0]["to"] == ["user@contoso.example"]
     assert sorted(Path(p).suffix for p in sent[0]["attachments"]) == [".pdf", ".xlsx"]
+
+
+# --- --to, for a test send that leaves the settings alone ------------------
+
+def _recording_send(sent: list):
+    """Patch outlook.send_report so nothing is sent, following this module's
+    existing pattern. Returns (install, restore)."""
+    import wtr.notify.outlook as outlook_mod
+
+    real_send = outlook_mod.send_report
+
+    def recording(**kw):
+        sent.append(kw)
+        return real_send(**kw, dispatcher=lambda message: None)
+
+    return outlook_mod, real_send, recording
+
+
+def _run_email(argv, tmp_path, sent):
+    from datetime import date
+
+    outlook_mod, real_send, recording = _recording_send(sent)
+    outlook_mod.send_report = recording
+    try:
+        return run([*argv, "--output", str(tmp_path), "--headless-email"],
+                   fetcher=_fetcher_for(date(2026, 1, 26)), today=date(2026, 2, 4))
+    finally:
+        outlook_mod.send_report = real_send
+
+
+def test_to_overrides_the_configured_recipients_and_leaves_them_saved(tmp_path):
+    """A test send has to reach one address without also mailing the real list, and
+    without editing email_recipients -- a run that died half way would otherwise
+    leave the saved settings pointing at whoever was testing."""
+    from wtr.store import config as config_store
+
+    config_store.save({"username": "AbdulK",
+                       "email_recipients": ["user@contoso.example", "user@contoso.example"]})
+    sent: list = []
+
+    code = _run_email(["--week", "2026-01-26", "--to", "user@contoso.example"],
+                      tmp_path, sent)
+
+    assert code == 0
+    assert sent[0]["to"] == ["user@contoso.example"], "it must not mail the real list"
+    assert config_store.load()["email_recipients"] == ["user@contoso.example",
+                                                       "user@contoso.example"]
+
+
+def test_without_to_the_configured_recipients_are_still_used(tmp_path):
+    from wtr.store import config as config_store
+
+    config_store.save({"username": "AbdulK",
+                       "email_recipients": ["user@contoso.example"]})
+    sent: list = []
+
+    assert _run_email(["--week", "2026-01-26"], tmp_path, sent) == 0
+    assert sent[0]["to"] == ["user@contoso.example"]
+
+
+def test_to_is_enough_when_nothing_is_configured(tmp_path):
+    """So a fresh machine can test-send before any recipient has been saved."""
+    from wtr.store import config as config_store
+
+    config_store.save({"username": "AbdulK"})
+    sent: list = []
+
+    assert _run_email(["--week", "2026-01-26", "--to", "user@contoso.example"],
+                      tmp_path, sent) == 0
+    assert sent[0]["to"] == ["user@contoso.example"]
+
+
+def test_the_parser_accepts_repeated_to_flags():
+    args = parse_args(["--headless-email", "--to", "a@x.com", "--to", "b@x.com"])
+    assert args.to == ["a@x.com", "b@x.com"]
+    assert parse_args(["--headless-email"]).to is None

@@ -40,6 +40,10 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                         help="write both outputs and email them to the configured "
                              "recipients, then exit. What the weekly scheduled "
                              "task runs; implies --pdf.")
+    parser.add_argument("--to", action="append", metavar="ADDRESS", default=None,
+                        help="send to this address instead of the configured "
+                             "recipients (repeatable). For a test send: it leaves "
+                             "email_recipients in the settings untouched.")
     parser.add_argument("--show-browser", action="store_true",
                         help="run Chrome visibly instead of headless")
     return parser.parse_args(list(argv))
@@ -101,7 +105,7 @@ def _default_fetcher(settings: dict, monday: date, today: date):
 
 
 def _email_report(cfg: dict, report, workbook_path, pdf_path, *,
-                  sender=None) -> int:
+                  sender=None, override_to=None) -> int:
     """Email the two outputs to the configured recipients. Returns an exit code.
 
     Kept out of `run` so the unattended path has one obvious place to fail, and so
@@ -111,10 +115,13 @@ def _email_report(cfg: dict, report, workbook_path, pdf_path, *,
     from wtr.core.calendar import week_label
     from wtr.notify.outlook import default_body, default_subject, send_report
 
-    recipients = cfg.get("email_recipients") or []
+    # `--to` overrides rather than appends: a test send must be able to go to one
+    # address without also mailing the real distribution list.
+    recipients = list(override_to) if override_to else (cfg.get("email_recipients") or [])
     if not recipients:
         print("No email recipients configured; skipping the send. Set "
-              "email_recipients in ~/.contoso/wtr_settings.json.", file=sys.stderr)
+              "email_recipients in ~/.contoso/wtr_settings.json, or pass --to.",
+              file=sys.stderr)
         return 1
 
     week = week_label(report.window)
@@ -195,7 +202,8 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
         print(f"Wrote {pdf_written}")
 
     if args.headless_email:
-        code = _email_report(cfg, report, written, pdf_written)
+        code = _email_report(cfg, report, written, pdf_written,
+                             override_to=args.to)
         if code != 0:
             return code
     print(f"{len(report.members)} members, "

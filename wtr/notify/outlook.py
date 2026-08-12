@@ -19,11 +19,27 @@ COM, and it is never reached from the suite.
 """
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 # Outlook's numeric mail item type. 0 == olMailItem.
 _OL_MAIL_ITEM = 0
+
+# Outlook's Attachments.Add refuses a path beyond roughly 256 characters, and
+# reports it as **"Path does not exist. Verify the path is correct."** -- about the
+# most misleading message available, because the file is right there. Measured on
+# this machine with one file reachable by two paths: 272 characters failed, 52
+# succeeded.
+#
+# A real weekly output path is ~165 characters
+# ("…/Documents/Weekly Time Reports/August 2026/August 3 - 8/Contoso Time Ledger
+# 08-03 to 08-08.xlsx"), so this is not hypothetical headroom -- one more nested
+# folder in `output_root`, or a longer month-and-week name, eats into 90 characters.
+# The weekly send is unattended, so the failure would surface as a cryptic COM
+# error once a week with nobody watching.
+ATTACHMENT_PATH_LIMIT = 240
 
 
 class OutlookUnavailable(Exception):
@@ -93,13 +109,24 @@ def send_report(
         raise ValueError("refusing to send with an empty subject line.")
 
     resolved: list[str] = []
+    staging: str | None = None
     for attachment in attachments:
         path = Path(attachment)
         if not path.is_file():
             raise FileNotFoundError(
                 f"{path} is missing, so it cannot be attached. Refusing to send "
                 f"an email that claims to carry a report it does not.")
-        resolved.append(str(path.resolve()))
+        full = path.resolve()
+        if len(str(full)) > ATTACHMENT_PATH_LIMIT:
+            # Copied rather than renamed: the original is the user's report and
+            # stays where they expect it. The basename is preserved because that
+            # is the filename the recipient sees.
+            if staging is None:
+                staging = tempfile.mkdtemp(prefix="wtrmail")
+            short = Path(staging) / full.name
+            shutil.copy2(full, short)
+            full = short
+        resolved.append(str(full))
 
     message: dict[str, object] = {
         "To": "; ".join(recipients),
@@ -110,7 +137,14 @@ def send_report(
     if sender:
         message["SentOnBehalfOfName"] = sender
 
-    (dispatcher or _com_dispatcher)(message)
+    try:
+        (dispatcher or _com_dispatcher)(message)
+    finally:
+        if staging is not None:
+            # Outlook copies an attachment into the message when it is added, so
+            # the staged file is no longer needed once dispatch returns -- and it
+            # must not be left behind either way, including when the send fails.
+            shutil.rmtree(staging, ignore_errors=True)
     return message
 
 

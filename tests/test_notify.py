@@ -223,3 +223,80 @@ def test_task_status_parses_the_reported_status():
         return RunnerResult(0, "TaskName: Contoso\nStatus:    Ready\n", "")
 
     assert task_status(runner=query) == "Ready"
+
+
+# --- Outlook's attachment path limit --------------------------------------
+
+def _deep_file(tmp_path, name="Contoso Time Ledger 08-03 to 08-08.xlsx"):
+    """A file whose absolute path exceeds Outlook's limit, as a real deep
+    output_root plus a long month/week folder pair does."""
+    from wtr.notify.outlook import ATTACHMENT_PATH_LIMIT
+
+    deep = tmp_path
+    while len(str(deep / name)) <= ATTACHMENT_PATH_LIMIT + 20:
+        deep = deep / "a-folder-name-of-realistic-length"
+    deep.mkdir(parents=True, exist_ok=True)
+    target = deep / name
+    target.write_bytes(b"xlsx")
+    return target
+
+
+def test_an_over_long_attachment_path_is_staged_short_before_attaching(tmp_path):
+    """Outlook's Attachments.Add refuses paths beyond ~256 characters and calls it
+    "Path does not exist. Verify the path is correct." Measured: 272 chars failed
+    and 52 succeeded for the same file, and a real weekly run hit exactly this.
+    """
+    from wtr.notify.outlook import ATTACHMENT_PATH_LIMIT, send_report
+
+    deep = _deep_file(tmp_path)
+    assert len(str(deep)) > ATTACHMENT_PATH_LIMIT, "the fixture must be long enough"
+
+    sent: list = []
+    send_report(to=["a@x.com"], subject="S", body="B", attachments=[deep],
+                dispatcher=_recorder(sent))
+
+    attached = Path(sent[0]["attachments"][0])
+    assert len(str(attached)) <= ATTACHMENT_PATH_LIMIT, "still too long for Outlook"
+    assert attached.name == deep.name, "the recipient must see the real filename"
+
+
+def test_a_short_attachment_path_is_passed_through_untouched(tmp_path):
+    """No copying when there is no problem to solve."""
+    from wtr.notify.outlook import send_report
+
+    xlsx = tmp_path / "report.xlsx"
+    xlsx.write_bytes(b"xlsx")
+    sent: list = []
+    send_report(to=["a@x.com"], subject="S", body="B", attachments=[xlsx],
+                dispatcher=_recorder(sent))
+
+    assert sent[0]["attachments"][0] == str(xlsx.resolve())
+
+
+def test_the_original_report_is_left_where_the_user_put_it(tmp_path):
+    """Staging copies; it must never move the user's own output."""
+    from wtr.notify.outlook import send_report
+
+    deep = _deep_file(tmp_path)
+    send_report(to=["a@x.com"], subject="S", body="B", attachments=[deep],
+                dispatcher=_recorder([]))
+
+    assert deep.is_file(), "the user's report was moved instead of copied"
+
+
+def test_the_staged_copy_is_cleaned_up_even_when_the_send_fails(tmp_path):
+    """A failed weekly send must not leave report copies accumulating in temp."""
+    from wtr.notify.outlook import OutlookUnavailable, send_report
+
+    deep = _deep_file(tmp_path)
+    captured: list = []
+
+    def failing(message):
+        captured.append(Path(message["attachments"][0]))
+        raise OutlookUnavailable("Outlook is not running")
+
+    with pytest.raises(OutlookUnavailable):
+        send_report(to=["a@x.com"], subject="S", body="B", attachments=[deep],
+                    dispatcher=failing)
+
+    assert not captured[0].parent.exists(), "the staging directory outlived the send"

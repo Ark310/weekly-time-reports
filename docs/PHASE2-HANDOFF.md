@@ -527,3 +527,67 @@ because PyInstaller's behaviour varies with version and build flags.
 
 Verified against the rebuilt exe: `--help` prints the usage and exits cleanly with
 no dialog and no crash log; a plain double-click still opens the window.
+
+
+---
+
+# v0.0.7 — the weekly email verified end to end (2026-08-12)
+
+Ran the real unattended path (`--headless-email`) against the live portal. It works,
+and it found one defect on the way.
+
+## Outlook silently refuses long attachment paths
+
+`Attachments.Add` fails beyond roughly 256 characters and reports it as
+**"Path does not exist. Verify the path is correct."** — the file is right there.
+Proved it with one file reachable by two paths: **272 characters failed, 52
+succeeded.**
+
+A real output path is ~165 characters, so the configured setup would not have hit
+this. Fixed anyway: the margin is one nested folder deep, the send is unattended,
+and that error message would cost an afternoon. `send_report` now stages an
+over-long attachment into a short temp directory (copied, never moved — the
+original is the user's report), preserving the basename so the recipient sees the
+real filename, and removes the staging directory in a `finally` so a failed send
+leaves nothing behind.
+
+Re-verified under a *harder* condition than production — a 272-character output
+path — so the staging path is genuinely exercised:
+
+| | |
+|---|---|
+| whole run | 112s, exit 0 |
+| in Sent Items | both attachments, xlsx 3,194 KB + pdf 57 KB |
+| staging dirs left in temp | 0 |
+
+`--to ADDRESS` (repeatable) was added to the CLI so a test send can go to one
+address without editing `email_recipients`. It turned out unnecessary here, because
+the configured recipient was already the operator's own address, but a test send
+that mutates saved settings is a trap worth not having.
+
+## What the live run flagged — 27 items, and two that change the numbers
+
+**~90 hours are missing from the report.** Four people are on the roster with
+`included=False` and logged real hours in this window:
+
+| user | hours excluded |
+|---|---|
+| M.Remy | 35.31 |
+| B.Bailey | 34.11 |
+| wynn | 18.50 |
+| finley | 1.72 |
+
+They are excluded from every department, the Grand Total **and** the company-wide
+figure, so the reported 1,424.22 total is understated by ~89.6 hours. Either give
+them a department and include them, or confirm the exclusion is deliberate.
+
+**Simcoe Day (2026-08-03) was not counted as a holiday.** It is location `Onshore`,
+and `holiday_locations` is `['Karachi', 'Offshore']`, so it was excluded from Regular
+Days — on the Monday of the reported week. If onshore staff had that day off, their
+Regular Days baseline for this week is wrong and they will read as under-reporting.
+This is a settings decision, not a bug.
+
+Also standing: `eden.jamie` logged 18-43 hours in every one of the four windows and
+is still not on the roster; `lowell.bailey`, `elliot.mika` and `n.bishop` have leave
+records with no roster entry; and 12.67 hours were logged on Sunday 2026-08-02,
+excluded from the six day columns by design.
