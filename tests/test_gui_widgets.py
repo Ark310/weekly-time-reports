@@ -10,6 +10,8 @@ so nothing opens a real window.
 """
 from __future__ import annotations
 
+import sys
+
 import pytest
 from PySide6.QtCore import Qt
 
@@ -1158,3 +1160,113 @@ def test_the_close_button_closes_its_own_tab_after_an_earlier_one_is_removed(qap
 
     assert win.top_tabs.indexOf(departments) == -1, "it closed the wrong tab"
     assert win.top_tabs.count() == 2                 # Home + Email
+
+
+# --- the Check button ------------------------------------------------------
+
+def _stamped(panel, **kw):
+    from datetime import datetime
+    return panel.refresh_schedule_status(now=lambda: datetime(2026, 8, 12, 14, 32, 5), **kw)
+
+
+def test_check_says_when_it_checked_so_a_second_press_is_visible(qapp):
+    """Reported as "the check button doesn't work": the label changed once and then
+    never again, because "Not scheduled" is the same text every time."""
+    from wtr.gui.email_panel import EmailPanel
+    from wtr.notify.schedule import RunnerResult
+
+    panel = EmailPanel()
+    missing = lambda _argv: RunnerResult(1, "", "cannot find the file specified")
+    text = _stamped(panel, runner=missing)
+    assert "Not scheduled" in text
+    assert "14:32:05" in text, "without a stamp, pressing Check again looks dead"
+
+
+def test_a_failure_to_ask_windows_is_never_reported_as_not_scheduled(qapp):
+    """The important one. "Not scheduled" is what Windows says when no task exists;
+    showing it when we could not even ask hides a broken check behind a plausible
+    answer -- measured, an OSError produced exactly the same text as a real answer.
+    """
+    from wtr.gui.email_panel import EmailPanel
+
+    def boom(_argv):
+        raise OSError("schtasks not found")
+
+    panel = EmailPanel()
+    text = _stamped(panel, runner=boom)
+    assert "Not scheduled" not in text
+    assert "could not check" in text.lower()
+    assert "schtasks not found" in text
+
+
+def test_a_real_schedule_is_reported_with_its_status_and_the_check_time(qapp):
+    from wtr.gui.email_panel import EmailPanel
+    from wtr.notify.schedule import RunnerResult
+
+    panel = EmailPanel()
+    ready = lambda _argv: RunnerResult(0, "TaskName: X\nStatus:    Ready\n", "")
+    text = _stamped(panel, runner=ready)
+    assert "Scheduled" in text and "Ready" in text
+    assert "14:32:05" in text
+
+
+def test_refresh_returns_the_text_it_displayed(qapp):
+    """So the caller and the tests read one source of truth, not two."""
+    from wtr.gui.email_panel import EmailPanel
+    from wtr.notify.schedule import RunnerResult
+
+    panel = EmailPanel()
+    text = _stamped(panel, runner=lambda _a: RunnerResult(1, "", "cannot find"))
+    assert text == panel.schedule_status.text()
+
+
+# --- the frozen exe must answer to the CLI --------------------------------
+
+def test_the_gui_entry_point_hands_options_to_the_cli(monkeypatch):
+    """PyInstaller builds wtr/gui/__main__.py, and command_for_run() registers
+    `"<exe>" --headless-email` as the weekly task. This module ignored sys.argv, so
+    the scheduled task would have opened the window every Monday and sent nothing.
+    """
+    import wtr.gui.__main__ as entry
+
+    seen = {}
+
+    def fake_cli(argv):
+        seen["argv"] = argv
+        return 0
+
+    monkeypatch.setattr("wtr.cli.main", fake_cli)
+    monkeypatch.setattr(sys, "argv", ["ContosoWeeklyTimeLedger.exe", "--headless-email"])
+
+    assert entry.main() == 0
+    assert seen["argv"] == ["--headless-email"], "the CLI never saw the flag"
+
+
+def test_a_plain_launch_does_not_route_to_the_cli():
+    """Double-clicking the exe passes no arguments and must open the window.
+
+    Asserted on the routing rule rather than by calling main(), which would build a
+    second QApplication and abort the process.
+    """
+    from wtr.gui.__main__ import wants_cli
+
+    assert wants_cli([]) is False
+    assert wants_cli(["--headless-email"]) is True
+    assert wants_cli(["--pdf", "--week", "2026-08-03"]) is True
+
+
+def test_a_windowed_build_gets_a_stream_before_the_cli_prints(monkeypatch, tmp_path):
+    """PyInstaller's windowed mode leaves sys.stdout as None and wtr.cli prints, so
+    the weekly task would have died on its first print with nobody watching."""
+    import wtr.gui.__main__ as entry
+    from pathlib import Path as _P
+
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    entry._windowed_stream_guard()
+
+    assert sys.stdout is not None and sys.stderr is not None
+    print("a line the weekly run would have crashed on")
+    assert (tmp_path / ".contoso" / "headless.log").is_file()

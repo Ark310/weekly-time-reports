@@ -419,3 +419,85 @@ run, and the GUI's progress log does not move during it. It is not hung, but it
 looks it. Surfacing a "still waiting, Ns" line would mean threading a callback
 through `wait_for_export_button` -> `_open_report` -> `export_report` ->
 `fetch_ledger` -> the worker's progress signal.
+
+
+---
+
+# v0.0.5 — bad durations explained, and two scheduling defects (2026-08-12)
+
+## "bad_duration" was never a parsing problem
+
+Measured on a full YTD export pulled the same day: **39,549 rows, of which 77
+(0.195%) have a DURATION this code cannot read — and all 77 are the empty
+string.** No "null", no junk text, no odd number formats, nothing for a parser to
+handle better.
+
+Two facts settle what an empty DURATION means:
+
+- **Every one of the 77 is otherwise a complete entry.** Client, TimeTask,
+  TimeDesc, SupportId, SupportDesc, AssignedTo and BILLABLE are all populated.
+  These are not stray rows; they are real work someone described and did not time.
+- **No row anywhere in the export stores 0.0.** The portal never records a zero, so
+  empty cannot be read as "zero hours". It means the hours were never typed in.
+
+So the old deviation text — `unreadable DURATION ''; counted as 0.0` — pointed the
+operator at an export or parser fault that does not exist. The kind is now
+**`missing_duration`**, and it says the entry has no hours recorded and that the
+person's total is understated until it is filled in. `bad_duration` remains for a
+DURATION that is genuinely not a number (the February export's literal `null`).
+
+## Who and when
+
+| | |
+|---|---|
+| affected people | **22 of 63** |
+| spread | 4-16 per month across all eight months — a steady habit, not an incident |
+| highest counts | quinlan 21, fparker 9, vance 7, a.kendall 6, lindqvist 5 |
+| highest *rates* | vance 3.10%, Alambert 2.03%, quinlan 1.50%, lindqvist 1.19% |
+| inside the four reported windows | 8 for the week of Aug 3; 6 for Jul 27 |
+
+**It clusters by person-day.** Of 56 affected person-days, 11 carry more than one
+blank: quinlan 2026-07-10 (4), moretti 2026-04-08 (4), vance 2026-06-02 (4),
+lindqvist 2026-08-11 (4), Alambert 2026-01-19 (3), fparker 2026-04-27 (3). Three or
+four blanks in a single day looks like someone logging a sitting's worth of tasks
+and skipping the hours field each time — not one slip.
+
+**It concentrates in one kind of work.** `Analysis` is **49.4% of the blanks against
+25.6% of all rows**, while `Testing` is *under*-represented (6.5% against 17.2%).
+Checked against the baseline precisely so this was not read as "Analysis is common".
+Billable split is even (40 YES / 37 NO), so it is not a billing-code habit.
+
+The reporting effect is a straight understatement: each blank contributes 0.0, so an
+affected week reads lower than it was. fparker had three inside the Aug 3 window.
+
+Worth raising with the affected people, or with whoever can make DURATION required
+in the portal's time-entry form — that would end the class outright.
+
+## The Check button reported a failure as an answer
+
+Two defects behind "the check button doesn't work or give confirmation":
+
+- **Every outcome rendered as one of two fixed strings**, so pressing Check a second
+  time changed nothing on screen and read as a dead button. Each outcome now carries
+  the time it was checked.
+- **`except Exception: status = None` turned "we could not ask Windows" into "Not
+  scheduled"** — the same text Windows produces when no task exists. Verified: an
+  OSError from a missing `schtasks` was indistinguishable from a real answer. A
+  failure now says so, and never claims a schedule state it did not read.
+
+The button was wired correctly all along and `schtasks /Create` works on this
+machine (verified with a throwaway task: registered, reported `Ready`, deleted). The
+task genuinely did not exist — "Not scheduled" was true, just unconvincing.
+
+## The weekly task would have opened the GUI instead of sending
+
+`schedule.command_for_run()` registers `"<exe>" --headless-email`, and PyInstaller
+builds `wtr/gui/__main__.py`, whose `main()` **ignored `sys.argv` entirely**. The
+weekly task would therefore have popped the window open every Monday at 09:00 and
+never sent a report. The entry point now routes any argument to `wtr.cli`.
+
+A second trap sat behind it: **PyInstaller's windowed mode leaves `sys.stdout` and
+`sys.stderr` as None**, and `wtr.cli` prints. Unguarded, the weekly run would have
+died on its first `print` with an AttributeError nobody would ever see. Streams are
+now pointed at `~/.contoso/headless.log`, which doubles as the only record an
+unattended run leaves behind.

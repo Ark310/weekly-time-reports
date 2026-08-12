@@ -14,6 +14,8 @@ drive this panel without sending mail or touching a real scheduled task.
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Signal
@@ -195,24 +197,38 @@ class EmailPanel(QWidget):
             return
         self.refresh_schedule_status(runner=runner)
 
-    def refresh_schedule_status(self, *, runner=None) -> None:
-        """Read the task's real state from Windows.
+    def refresh_schedule_status(self, *, runner=None, now=None) -> str:
+        """Read the task's real state from Windows. Returns the text it displayed.
+
+        `now` is a seam so the checked-at stamp is testable.
 
         Deliberately not cached: a panel showing what it last registered would keep
         claiming a schedule exists after the task was deleted elsewhere.
         """
         from wtr.notify.schedule import task_status
 
+        stamp = (now or datetime.now)().strftime("%H:%M:%S")
         try:
             status = task_status(runner=runner)
-        except Exception:                          # noqa: BLE001 - status only
-            status = None
+        except Exception as exc:                   # noqa: BLE001 - reported, not raised
+            # Never "Not scheduled" here. That is what Windows says when no task
+            # exists, and showing it when we could not even ask hides a broken
+            # check behind a plausible answer -- measured: an OSError from a
+            # missing schtasks produced exactly the same text as a real "no task".
+            self.schedule_status.setText(
+                f"Could not check at {stamp} — {type(exc).__name__}: {exc}")
+            return self.schedule_status.text()
+
+        # Every branch carries the time it was checked. Without it the label
+        # changes once and then never again, so pressing Check a second time looks
+        # like a dead button -- which is exactly how it was reported.
         if status is None:
-            self.schedule_status.setText("Not scheduled")
+            self.schedule_status.setText(f"Not scheduled — checked {stamp}")
         else:
             self.schedule_status.setText(
                 f"Scheduled — {self.day.currentText()} "
-                f"{self.time.time().toString('HH:mm')} ({status})")
+                f"{self.time.time().toString('HH:mm')} ({status}) — checked {stamp}")
+        return self.schedule_status.text()
 
 
 def _wrapped(text: str) -> QLabel:

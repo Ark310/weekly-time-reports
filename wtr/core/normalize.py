@@ -156,9 +156,26 @@ def rows_from_dicts(
 
         duration = parse_duration(record.get("DURATION"))
         if duration is None:
-            deviations.append(Deviation(
-                "bad_duration", f"{user} {day.isoformat()}",
-                f"unreadable DURATION {record.get('DURATION')!r}; counted as 0.0"))
+            raw = record.get("DURATION")
+            if raw is None or not str(raw).strip():
+                # Measured on a full YTD export (39,549 rows, 2026-08-12): 77 rows
+                # have an unreadable DURATION and **all 77 are the empty string** --
+                # no junk text, no odd formats. Every one is otherwise a complete
+                # entry, with Client, TimeTask, TimeDesc and SupportId all filled.
+                # And **no row anywhere stores 0.0**, so empty does not mean "zero
+                # hours", it means the hours were never typed in.
+                #
+                # Calling that "unreadable" sent the operator looking for a parser
+                # or export problem that does not exist. It is a person to ask.
+                deviations.append(Deviation(
+                    "missing_duration", f"{user} {day.isoformat()}",
+                    "no hours recorded on an otherwise complete entry. Counted as "
+                    "0.0, so this person's total is understated until the entry is "
+                    "filled in."))
+            else:
+                deviations.append(Deviation(
+                    "bad_duration", f"{user} {day.isoformat()}",
+                    f"DURATION {raw!r} is not a number; counted as 0.0"))
             duration = 0.0
 
         billable, billable_dev = _billable_flag(record, user, day)
