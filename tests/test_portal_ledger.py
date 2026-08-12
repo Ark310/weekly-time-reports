@@ -261,3 +261,192 @@ def test_reported_window_dates_covers_exactly_four_mon_to_sat_weeks():
     assert len(covered) == 24                        # 4 windows x 6 days
     assert max(covered) == date(2026, 8, 1)          # Sat of the current week
     assert min(covered) == date(2026, 7, 6)          # Mon of the third window back
+
+
+# --- waiting for the Export CSV button ------------------------------------
+#
+# A real run died with "Locator.click: Timeout 30000ms exceeded ... locator
+# resolved to <button disabled ...> ... element is not enabled". Nothing here
+# touches a browser: the wait takes `sleep` and `clock` seams, so these tests
+# exercise the real polling logic in microseconds.
+
+class _Button:
+    """A fake button.
+
+    `enabled_at` is the poll on which it starts reporting enabled (None = never).
+    `raises_at` are polls where `is_enabled()` raises, standing in for the element
+    detaching during an Angular re-render.
+    """
+
+    def __init__(self, enabled_at=None, raises_at=()):
+        self.enabled_at = enabled_at
+        self.raises_at = set(raises_at)
+        self.checks = 0
+
+    def is_enabled(self, timeout=None):
+        assert timeout, "the probe must carry a short timeout, not the 30s default"
+        self.checks += 1
+        if self.checks in self.raises_at:
+            raise RuntimeError("Element is not attached to the DOM")
+        return self.enabled_at is not None and self.checks >= self.enabled_at
+
+
+class _Buttons:
+    def __init__(self, *buttons):
+        self._buttons = list(buttons)
+
+    def count(self):
+        return len(self._buttons)
+
+    def nth(self, index):
+        return self._buttons[index]
+
+
+class _LateButtons(_Buttons):
+    """Reports no matches at all until `appears_at`: the modal has not rendered
+    its footer yet, which is not the same state as a disabled button."""
+
+    def __init__(self, *buttons, appears_at):
+        super().__init__(*buttons)
+        self.appears_at = appears_at
+        self.polls = 0
+
+    def count(self):
+        self.polls += 1
+        return len(self._buttons) if self.polls >= self.appears_at else 0
+
+
+class _Clock:
+    """A clock that only advances when the code under test sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, ms):
+        self.now += ms / 1000
+
+
+def _wait(buttons, **kwargs):
+    from wtr.portal.ledger import wait_for_export_button
+
+    clock = _Clock()
+    kwargs.setdefault("sleep", clock.sleep)
+    kwargs.setdefault("clock", clock)
+    return wait_for_export_button(buttons, **kwargs), clock
+
+
+def test_an_already_enabled_button_is_returned_without_waiting():
+    button = _Button(enabled_at=1)
+    found, clock = _wait(_Buttons(button))
+    assert found is button
+    assert clock.now == 0, "a ready report must not be made to wait"
+
+
+def test_a_disabled_button_is_waited_for_rather_than_clicked():
+    """This is the bug: the report is still executing, so the button is rendered
+    disabled, and clicking immediately burns the whole timeout inside click()."""
+    button = _Button(enabled_at=4)
+    found, clock = _wait(_Buttons(button), poll_ms=500)
+    assert found is button
+    assert clock.now == pytest.approx(1.5)          # three 500ms polls
+
+
+def test_a_never_enabled_decoy_does_not_win_over_the_real_button():
+    """`.first` took whichever came first in DOM order. If the page carries more
+    than one Export CSV, that can be one which is never enabled."""
+    decoy = _Button(enabled_at=None)
+    real = _Button(enabled_at=2)
+    found, _ = _wait(_Buttons(decoy, real))
+    assert found is real
+
+
+def test_a_button_that_never_enables_raises_an_actionable_error():
+    """The old failure named a 30s click timeout, which describes the symptom and
+    not the cause. This has to say what being disabled means."""
+    from wtr.portal.ledger import wait_for_export_button
+
+    clock = _Clock()
+    with pytest.raises(RuntimeError) as exc:
+        wait_for_export_button(_Buttons(_Button(enabled_at=None)),
+                               timeout_ms=10_000, sleep=clock.sleep, clock=clock)
+    message = str(exc.value).lower()
+    assert "disabled" in message
+    assert "no rows" in message or "not finished" in message
+
+
+def test_the_wait_gives_up_at_the_timeout_rather_than_looping_for_ever():
+    from wtr.portal.ledger import wait_for_export_button
+
+    clock = _Clock()
+    with pytest.raises(RuntimeError):
+        wait_for_export_button(_Buttons(_Button()), timeout_ms=10_000,
+                               poll_ms=500, sleep=clock.sleep, clock=clock)
+    assert clock.now == pytest.approx(10.0), "it must stop at the budget it was given"
+
+
+def test_a_button_detaching_mid_check_does_not_abort_the_wait():
+    """Angular re-renders the modal footer; an element resolved by count() can be
+    gone by the time is_enabled() runs. That is a retry, not a failure."""
+    button = _Button(enabled_at=3, raises_at=(1, 2))
+    found, _ = _wait(_Buttons(button))
+    assert found is button
+
+
+def test_a_button_that_has_not_rendered_yet_is_waited_for_too():
+    """No match at all is a different state from a disabled match, and both mean
+    "not ready"."""
+    button = _Button(enabled_at=1)
+    found, clock = _wait(_LateButtons(button, appears_at=3), poll_ms=500)
+    assert found is button
+    assert clock.now > 0
+
+
+def test_the_readiness_budget_is_far_longer_than_the_default_that_failed():
+    """The click that failed had the 30s context default. A margin under that
+    would reintroduce the same failure on a slow day."""
+    from wtr.portal.ledger import READY_TIMEOUT_MS
+
+    assert READY_TIMEOUT_MS >= 120_000
+
+
+# --- readiness lives inside _open_report, so the retry loop covers it ------
+
+class _Anything:
+    """Every attribute is itself and every call returns itself, so the whole
+    Playwright chain in _open_report runs with no browser attached."""
+
+    def __getattr__(self, name):
+        return self
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+
+def test_open_report_waits_for_the_button_and_hands_it_back(monkeypatch):
+    """Returning the button is what puts readiness inside export_report's retry
+    loop. Outside it, a report that failed to execute surfaced as an unretried
+    30-second click timeout."""
+    from wtr.portal import ledger
+
+    sentinel = object()
+    calls = []
+    monkeypatch.setattr(ledger, "wait_for_export_button",
+                        lambda buttons, **kw: calls.append(kw) or sentinel)
+
+    assert ledger._open_report(_Anything(), "https://portal", "R84") is sentinel
+    assert len(calls) == 1, "readiness must be checked exactly once per open"
+
+
+def test_a_readiness_failure_propagates_out_of_open_report(monkeypatch):
+    """So that `except Exception` around _open_report retries it."""
+    from wtr.portal import ledger
+
+    def refuse(buttons, **kwargs):
+        raise RuntimeError("still disabled")
+
+    monkeypatch.setattr(ledger, "wait_for_export_button", refuse)
+    with pytest.raises(RuntimeError, match="still disabled"):
+        ledger._open_report(_Anything(), "https://portal", "R84")

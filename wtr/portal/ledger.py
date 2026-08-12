@@ -2,7 +2,11 @@
 
 Observed mechanics (docs/recon/2026-07-29-portal-recon.md):
   /reports/custom -> search by description -> the row's "View Data" action ->
-  wait for the modal to load -> "Export CSV" -> capture the download.
+  wait for "Export CSV" to become ENABLED -> click it -> capture the download.
+
+The report executes server-side after View Data, and the Export CSV button is
+rendered disabled until it finishes. Waiting for *enabled* is the only reliable
+readiness signal the page offers.
 
 Export CSV writes the FULL result set, not the visible page: a YTD pull was
 36,930 lines for 36,929 rows. The modal's other row actions are Edit and
@@ -26,6 +30,13 @@ from wtr.core.calendar import monday_of, prior_windows, week_window
 from wtr.core.model import Deviation, LedgerRow
 from wtr.core.normalize import rows_from_dicts
 from wtr.portal.browser import PortalBrowser
+
+# How long to wait for a report to finish executing and arm its Export CSV button.
+# The old code allowed 30s (the context default) and a real run exceeded it. Three
+# minutes is a six-fold margin over a wait that used to be enough, and with
+# export_report's three attempts it caps the worst case at about nine minutes
+# rather than the fifteen a 300s budget would allow.
+READY_TIMEOUT_MS = 180_000
 
 REPORT_YTD = "Time Ledger Review (YTD)"
 REPORT_LAST_YEAR = "Time Ledger Review (Last Year)"
@@ -181,22 +192,84 @@ def aggregate_deviations(deviations: Iterable[Deviation]) -> list[Deviation]:
     return out
 
 
-def _open_report(page: Page, base: str, report_name: str) -> None:
-    """Search for the report and open its data modal via View Data only."""
+def wait_for_export_button(buttons, *, timeout_ms: int = READY_TIMEOUT_MS,
+                           poll_ms: int = 500, probe_ms: int = 2_000,
+                           sleep=None, clock=time.monotonic):
+    """Return an **enabled** "Export CSV" button, waiting for the report to finish.
+
+    Two failures this exists to prevent, both seen on a real run that died with
+    `Locator.click: Timeout 30000ms exceeded ... element is not enabled`:
+
+    * **The button is rendered disabled while the report is still executing.**
+      Clicking it straight away spends the whole default timeout inside `click()`
+      retrying `element is not enabled`, and reports the symptom rather than the
+      wait that was actually needed.
+    * **`.first` can settle on a button that is never enabled.** The page may carry
+      more than one "Export CSV"; taking the first match in DOM order pins us to
+      whichever that is. Picking the first *enabled* match is what we actually mean,
+      and it needs no guess about the modal's markup.
+
+    `sleep` and `clock` are seams so the waiting is testable without a browser.
+    """
+    if sleep is None:
+        def sleep(ms: int) -> None:
+            time.sleep(ms / 1000)
+
+    deadline = clock() + timeout_ms / 1000
+    while True:
+        for index in range(buttons.count()):
+            candidate = buttons.nth(index)
+            try:
+                # A short probe timeout on purpose: is_enabled() otherwise inherits
+                # the 30s context default, so one detached element could stall a
+                # poll that is meant to take milliseconds.
+                if candidate.is_enabled(timeout=probe_ms):
+                    return candidate
+            except Exception:               # noqa: BLE001 - Angular re-render
+                # The element detached between count() and is_enabled(). Not a
+                # failure: the next poll re-resolves it.
+                continue
+        if clock() >= deadline:
+            raise RuntimeError(
+                f"the report's Export CSV button was still disabled after "
+                f"{timeout_ms // 1000}s. That means the report had not finished "
+                f"executing, or it returned no rows at all.")
+        sleep(poll_ms)
+
+
+def _open_report(page: Page, base: str, report_name: str):
+    """Search for the report, open its data modal, and return its Export button.
+
+    Returning the button rather than None is what puts readiness *inside* this
+    function, and therefore inside `export_report`'s retry loop. It was outside
+    before, and that is why a failed report execution surfaced as an unretried
+    30-second click timeout.
+
+    This used to wait on `get_by_text("Loading...").wait_for(state="hidden")` with a
+    300s budget. That is gone, and its removal is the point: **Playwright treats an
+    absent element as hidden**, so the wait was satisfied instantly whenever the text
+    never appeared or had already gone, and it could never have caught a report that
+    failed to execute. Keeping it alongside a real readiness check would only have
+    added 300s to the worst case for no signal.
+    """
     page.goto(f"{base}/reports/custom", wait_until="domcontentloaded")
     page.locator('input[placeholder="Search by description"]').fill(report_name)
     page.locator('button:has-text("Search")').first.click()
     row = page.locator("tr", has_text=report_name).first
     row.locator('button[title="View Data"]').click()
-    page.get_by_text("Loading...").first.wait_for(state="hidden", timeout=300_000)
+    return wait_for_export_button(
+        page.locator('button:has-text("Export CSV")'),
+        sleep=page.wait_for_timeout)
 
 
 def export_report(browser: PortalBrowser, report_name: str,
                   download_dir: Path) -> Path:
     """Open a report and capture its Export CSV download. Returns the saved path.
 
-    Retries the open once: Reports/84/execute was observed returning 500 then
-    200 on an immediate retry.
+    Retries the open: Reports/84/execute was observed returning 500 then 200 on an
+    immediate retry. A report that executes but never arms its Export button now
+    fails *inside* `_open_report`, so it is retried too rather than surfacing as an
+    unretried click timeout.
     """
     download_dir = Path(download_dir)
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -205,7 +278,7 @@ def export_report(browser: PortalBrowser, report_name: str,
         last_error: Exception | None = None
         for attempt in range(3):
             try:
-                _open_report(page, browser.base, report_name)
+                export_button = _open_report(page, browser.base, report_name)
                 break
             except Exception as exc:            # noqa: BLE001 - retry then re-raise
                 last_error = exc
@@ -216,7 +289,7 @@ def export_report(browser: PortalBrowser, report_name: str,
                 f"{type(last_error).__name__}: {last_error}")
 
         with page.expect_download(timeout=180_000) as info:
-            page.locator('button:has-text("Export CSV")').first.click()
+            export_button.click()
         target = download_dir / f"{report_name}.csv"
         info.value.save_as(target)
         if not target.exists() or target.stat().st_size == 0:
