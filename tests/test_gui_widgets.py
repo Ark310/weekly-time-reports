@@ -1222,24 +1222,69 @@ def test_refresh_returns_the_text_it_displayed(qapp):
 
 # --- the frozen exe must answer to the CLI --------------------------------
 
-def test_the_gui_entry_point_hands_options_to_the_cli(monkeypatch):
+def test_the_gui_entry_point_reaches_the_real_cli(monkeypatch, capsys):
     """PyInstaller builds wtr/gui/__main__.py, and command_for_run() registers
     `"<exe>" --headless-email` as the weekly task. This module ignored sys.argv, so
     the scheduled task would have opened the window every Monday and sent nothing.
+
+    Calls the REAL CLI rather than a stub. The first version of this test replaced
+    `wtr.cli.main` with a fake that accepted an argument, so it passed while the
+    actual call raised "main() takes 0 positional arguments but 1 was given" --
+    `wtr.cli.main` takes none and reads sys.argv itself. Only running the frozen exe
+    caught it, which is exactly what stubbing the boundary costs.
     """
     import wtr.gui.__main__ as entry
 
-    seen = {}
+    monkeypatch.setattr(sys, "argv", ["ContosoWeeklyTimeLedger.exe", "--help"])
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
 
-    def fake_cli(argv):
-        seen["argv"] = argv
-        return 0
+    assert exc.value.code == 0
+    assert "--headless-email" in capsys.readouterr().out,         "argparse never ran, so the CLI was not really reached"
 
-    monkeypatch.setattr("wtr.cli.main", fake_cli)
-    monkeypatch.setattr(sys, "argv", ["ContosoWeeklyTimeLedger.exe", "--headless-email"])
 
-    assert entry.main() == 0
-    assert seen["argv"] == ["--headless-email"], "the CLI never saw the flag"
+def test_the_entry_point_calls_the_cli_with_an_arity_it_accepts():
+    """Belt and braces on the defect above, without running anything."""
+    import inspect
+
+    from wtr.cli import run
+
+    inspect.signature(run).bind(["--headless-email"])
+
+
+def test_a_crash_in_the_cli_path_is_logged_instead_of_raising(monkeypatch, tmp_path):
+    """A windowed PyInstaller build turns an escaping exception into a MODAL
+    "Unhandled exception in script" dialog. For the weekly task that is the worst
+    outcome available: it blocks for ever behind a box nobody is logged in to see,
+    so the run neither finishes nor fails. Observed exactly that.
+    """
+    import wtr.gui.__main__ as entry
+    from pathlib import Path as _P
+
+    def boom(argv, **kw):
+        raise RuntimeError("portal exploded")
+
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    monkeypatch.setattr("wtr.cli.run", boom)
+    monkeypatch.setattr(sys, "argv", ["exe", "--headless-email"])
+
+    assert entry.main() == 1, "a crash must exit non-zero, not raise"
+    log = (tmp_path / ".contoso" / "headless.log").read_text(encoding="utf-8")
+    assert "portal exploded" in log and "RuntimeError" in log
+
+
+def test_systemexit_still_propagates(monkeypatch, tmp_path):
+    """--help and --version exit through SystemExit; swallowing it would turn a
+    successful run into a logged "crash"."""
+    import wtr.gui.__main__ as entry
+    from pathlib import Path as _P
+
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    monkeypatch.setattr("wtr.cli.run", lambda argv, **kw: (_ for _ in ()).throw(SystemExit(0)))
+    monkeypatch.setattr(sys, "argv", ["exe", "--help"])
+
+    with pytest.raises(SystemExit):
+        entry.main()
 
 
 def test_a_plain_launch_does_not_route_to_the_cli():
