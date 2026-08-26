@@ -401,3 +401,82 @@ def test_the_person_level_view_leads_the_list():
                entry(user="a", hours=1.0, client="Northwind", billable="YES")]
     flags = review(records, facts(ticket="1", status="04 - Scoping"), WEEK)
     assert flags[0].kind == "internal_over_client"
+
+
+# --- merging rows that describe the same entry ----------------------------
+
+def test_two_reasons_about_one_entry_become_one_row():
+    """emerson.bailey's case: the same 1.37h entry was both on a closed ticket and on
+    a long-untouched one, and appeared as two near-identical rows."""
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("closed_ticket", "emerson.bailey", "74517", 1.37, "closed", "523690"),
+             Flag("stale_ticket", "emerson.bailey", "74517", 1.37, "stale", "523690")]
+    merged = merge_flags(flags)
+    assert len(merged) == 1
+    assert merged[0].kinds == ("closed_ticket", "stale_ticket")
+    assert merged[0].details == ("closed", "stale")
+    assert merged[0].hours == pytest.approx(1.37)
+
+
+def test_two_different_entries_are_never_merged_even_when_identical_otherwise():
+    """The trap this avoids: emerson.bailey logged two separate 0.47h entries against
+    ticket 74517 on consecutive days. Merging on person+ticket+hours would have
+    collapsed them and lost real work -- one real group would have merged 34."""
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("closed_ticket", "emerson.bailey", "74517", 0.47, "18th", "522678"),
+             Flag("closed_ticket", "emerson.bailey", "74517", 0.47, "19th", "522993")]
+    merged = merge_flags(flags)
+    assert len(merged) == 2, "two distinct entries were merged into one"
+
+
+def test_the_two_person_level_signals_merge_with_each_other():
+    """They carry no entry id -- they are about a person and a ticket -- and they
+    are two ways of saying the same thing."""
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("internal_over_client", "m.duarte", "47845", 33.5, "a"),
+             Flag("single_ticket_concentration", "m.duarte", "47845", 33.5, "b")]
+    merged = merge_flags(flags)
+    assert len(merged) == 1
+    assert set(merged[0].kinds) == {"internal_over_client",
+                                    "single_ticket_concentration"}
+
+
+def test_a_person_level_signal_never_merges_into_a_single_entry_row():
+    """They mean different things: one is a whole week, the other is one entry."""
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("internal_over_client", "a", "1", 30.0, "week"),
+             Flag("closed_ticket", "a", "1", 1.5, "entry", "999")]
+    assert len(merge_flags(flags)) == 2
+
+
+def test_a_flag_with_no_entry_id_stays_its_own_row():
+    """Guessing that two id-less flags are the same entry would merge real work."""
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("large_entry", "a", "1", 3.0, "x"),
+             Flag("large_entry", "a", "1", 3.0, "y")]
+    assert len(merge_flags(flags)) == 2
+
+
+def test_merging_preserves_the_worst_first_order():
+    from wtr.core.billable_review import merge_flags
+
+    flags = [Flag("closed_ticket", "a", "1", 9.0, "big", "1"),
+             Flag("closed_ticket", "b", "2", 2.0, "small", "2")]
+    merged = merge_flags(flags)
+    assert [m.hours for m in merged] == [9.0, 2.0]
+
+
+def test_review_stamps_the_entry_id_on_per_entry_flags():
+    from wtr.core.billable_review import _AGGREGATE_KINDS
+
+    records = [dict(entry(hours=4.0), ID="500123")]
+    flags = review(records, facts(organization="Fabrikam", status="04 - Scoping"), WEEK)
+    per_entry = [f for f in flags if f.kind not in _AGGREGATE_KINDS]
+    assert per_entry and all(f.entry_id == "500123" for f in per_entry), per_entry
+    # The person-level signals are about a week, not an entry, so they carry none.
+    assert all(f.entry_id == "" for f in flags if f.kind in _AGGREGATE_KINDS)

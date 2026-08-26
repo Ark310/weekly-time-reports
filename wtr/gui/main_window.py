@@ -30,6 +30,7 @@ from wtr import __version__
 from wtr.cli import output_path, resolve_monday
 from wtr.core.calendar import prior_windows, week_label, week_window
 from wtr.gui import assets, palette
+from wtr.gui.gridcopy import enable_copy
 from wtr.gui.billable_pane import BillableReviewPane
 from wtr.gui.departments import DepartmentsPane
 from wtr.gui.email_panel import EmailPanel
@@ -494,7 +495,8 @@ class MainWindow(QMainWindow):
         elif which == "billable":
             pane = BillableReviewPane()
             pane.show_flags(self._result.billable_flags,
-                            self._result.billable_note)
+                            self._result.billable_note,
+                            week_label(self._result.report.window))
             title = f"Billable review ({len(self._result.billable_flags)})"
         else:
             raise ValueError(f"unknown table {which!r}")
@@ -546,7 +548,8 @@ class MainWindow(QMainWindow):
         for key, pane in list(self._table_tabs.items()):
             if key == "billable":
                 pane.show_flags(self._result.billable_flags,
-                                self._result.billable_note)
+                                self._result.billable_note,
+                                week_label(self._result.report.window))
             else:
                 pane.show_report(self._result.report)
             index = self.top_tabs.indexOf(pane)
@@ -589,7 +592,8 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.preview.show_report(result.report)
         self.departments.show_report(result.report)
-        self.billable.show_flags(result.billable_flags, result.billable_note)
+        self.billable.show_flags(result.billable_flags, result.billable_note,
+                                 week_label(result.report.window))
         # All three together: enabling only some of them left the File-menu
         # Email item greyed out forever while the Email tab's button worked,
         # which reads as a broken menu.
@@ -793,6 +797,7 @@ class _DeviationsPane(QWidget):
         self.heading = QLabel("No report yet.")
         self.heading.setObjectName("previewHeading")
         self.table = QTableWidget(0, 3)
+        enable_copy(self.table)
         self.table.setHorizontalHeaderLabels(["Kind", "Subject", "Detail"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)

@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from wtr.gui.gridcopy import enable_copy
+
 if TYPE_CHECKING:                       # pragma: no cover - typing only
     from wtr.gui.state import AppState
 
@@ -40,6 +42,7 @@ class RosterEditor(QWidget):
         self._applying = False
 
         self.table = QTableWidget(0, len(COLUMNS))
+        enable_copy(self.table)
         self.table.setHorizontalHeaderLabels([c.title() for c in COLUMNS])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(

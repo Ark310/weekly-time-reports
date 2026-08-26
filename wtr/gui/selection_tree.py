@@ -44,6 +44,8 @@ class SelectionTree(QWidget):
         self.tree.setColumnCount(1)
         self.tree.setHeaderLabels(["Department / member"])
         self.tree.itemChanged.connect(self._on_item_changed)
+        from wtr.gui.gridcopy import enable_copy
+        enable_copy(self.tree)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

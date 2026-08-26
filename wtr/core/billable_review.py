@@ -92,6 +92,34 @@ class Flag:
     ticket: str
     hours: float
     detail: str
+    # The ledger's own row id, unique per time entry (verified: 42,038 distinct ids
+    # across 42,038 rows). It is what lets two signals about the SAME entry merge
+    # into one row without merging two different entries that happen to share a
+    # person, a ticket and a duration -- which really happens, and would silently
+    # drop real work.
+    entry_id: str = ""
+
+
+@dataclass(frozen=True)
+class MergedFlag:
+    """One row: a single entry, or one person-and-ticket, with every reason it
+    tripped.
+
+    Separate from `Flag` rather than a Flag with a joined kind string, so nothing
+    downstream has to parse a label back apart to know which signals fired.
+    """
+
+    kinds: tuple[str, ...]
+    user: str
+    ticket: str
+    hours: float
+    details: tuple[str, ...]
+    entry_id: str = ""
+
+    @property
+    def kind(self) -> str:
+        """The leading signal, for anything that wants a single label."""
+        return self.kinds[0]
 
 
 def ticket_facts(records: Iterable[Mapping[str, object]]) -> dict[str, TicketFacts]:
@@ -172,13 +200,14 @@ def review(
             continue
         per_user_ticket_unbilled[(user, ticket)] += hours
         day = _as_date(record.get("TASK_DATE"))
+        entry_id = str(record.get("ID") or "").strip()
 
         facts = tickets.get(ticket)
         if hours > large_entry_hours:
             flags.append(Flag(
                 "large_entry", user, ticket, hours,
                 f"a single non-billable entry of {hours:.2f} h on an internal "
-                f"ticket ({_describe(record)})"))
+                f"ticket ({_describe(record)})", entry_id))
         # Only time logged AFTER the ticket was closed. Hours entered while it was
         # still open are ordinary work that happened to be closed afterwards, and
         # flagging them buried the real cases: on one measured week that rule alone
@@ -190,19 +219,19 @@ def review(
                 "closed_ticket", user, ticket, hours,
                 f"{hours:.2f} h logged on {day} against a ticket marked "
                 f"{facts.status!r}, whose last update was "
-                f"{facts.last_updated}"))
+                f"{facts.last_updated}", entry_id))
         if (facts is not None and facts.days_since_update is not None
                 and facts.days_since_update > stale_days):
             flags.append(Flag(
                 "stale_ticket", user, ticket, hours,
                 f"{hours:.2f} h logged non-billable against a ticket last updated "
-                f"{facts.days_since_update} days ago"))
+                f"{facts.days_since_update} days ago", entry_id))
         if (facts is not None and facts.organization and not facts.is_internal
                 and hours > client_owned_min_hours):
             flags.append(Flag(
                 "client_owned_ticket", user, ticket, hours,
                 f"a single {hours:.2f} h entry booked to internal work, on a "
-                f"ticket belonging to {facts.organization}"))
+                f"ticket belonging to {facts.organization}", entry_id))
 
     # Whose week went more to internal work than to clients. The unit here is the
     # PERSON, with their internal tickets as the evidence -- which is what an
@@ -250,6 +279,54 @@ def review(
                 f"non-billable)"))
 
     return sorted(flags, key=_ordering)
+
+
+# Signals computed per PERSON and TICKET rather than per entry. They carry no entry
+# id, so they merge with each other on (user, ticket) instead -- which is right:
+# "most of the week on one ticket" and "internal work outweighed client work" are
+# two ways of saying the same thing about the same person and ticket.
+_AGGREGATE_KINDS = frozenset({"single_ticket_concentration", "internal_over_client"})
+
+
+def merge_flags(flags: Sequence[Flag]) -> list[MergedFlag]:
+    """One row per time entry, carrying every reason that entry tripped.
+
+    Merging on (person, ticket, hours) would have been the obvious key and is
+    wrong: emerson.bailey logged two separate 0.47 h entries against ticket 74517 on
+    consecutive days, and one real group would have collapsed 34 distinct entries
+    into a single row. The ledger's `ID` is unique per entry, so it merges the two
+    reasons about one entry while keeping two entries apart.
+
+    Order is preserved from the input, so the caller's worst-first sort survives.
+    """
+    order: list[tuple] = []
+    groups: dict[tuple, list[Flag]] = {}
+    for flag in flags:
+        if flag.kind in _AGGREGATE_KINDS:
+            key = ("aggregate", flag.user, flag.ticket)
+        elif flag.entry_id:
+            key = ("entry", flag.entry_id)
+        else:
+            # No id to merge on -- keep it as its own row rather than guessing it
+            # is the same entry as something else.
+            key = ("unmerged", id(flag))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(flag)
+
+    merged: list[MergedFlag] = []
+    for key in order:
+        items = groups[key]
+        merged.append(MergedFlag(
+            kinds=tuple(dict.fromkeys(f.kind for f in items)),
+            user=items[0].user,
+            ticket=items[0].ticket,
+            hours=max(f.hours for f in items),
+            details=tuple(dict.fromkeys(f.detail for f in items)),
+            entry_id=items[0].entry_id,
+        ))
+    return merged
 
 
 def summarise(flags: Sequence[Flag]) -> list[tuple[str, int, float]]:

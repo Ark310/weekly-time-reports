@@ -733,3 +733,64 @@ clear.
 * Confirmed, not changed: **the flags were already scoped to the reported week only**.
   `review()` filters on `report.window` before anything else. What spanned four weeks
   was the removed appendix's deviation list, with its `[07-27 to 08-01]` prefixes.
+
+
+---
+
+# v0.0.10 — copyable grids, a table export, and merged review rows (2026-08-26)
+
+## Merging: the obvious key would have destroyed data
+
+Two signals about the same time entry showed as two near-identical rows. The
+tempting merge key is (person, ticket, hours) — and it is wrong. emerson.bailey logged
+**two separate 0.47 h entries against ticket 74517 on consecutive days** (IDs 522678
+and 522993), and one real group would have collapsed **34 distinct entries** into a
+single row.
+
+The ledger's `ID` column is unique per entry — verified, 42,038 distinct across
+42,038 rows — so that is the merge key. The two person-level signals
+(`internal_over_client`, `single_ticket_concentration`) carry no entry id because
+they describe a whole week, so they merge with each other on (user, ticket) and
+never into an entry row: one is a week, the other is one entry, and their hours mean
+different things.
+
+Result on a real week: **352 flags become 231 rows**, 113 of which carry more than
+one reason. Nothing is lost.
+
+## Copyable grids
+
+Qt gives a table a selection and no copy at all — Ctrl+C simply does not exist until
+you write it, which is why every figure in this app previously had to be retyped.
+`wtr/gui/gridcopy.py` adds Ctrl+C and a right-click Copy to every grid: Members,
+Deviations, Departments, Billable review, the roster editor and the selection tree.
+
+* Tab-separated, because that is what spreadsheets paste as columns.
+* Nothing selected copies the whole grid — someone pressing Ctrl+C on a grid they
+  have not clicked into wants the grid, not silence.
+* A leading `=` is escaped, for the same reason the workbook writer does it: the
+  export really does carry a description beginning `=?iso-8859-1?Q?...`, and pasting
+  that into Excel makes a broken formula.
+* Tabs and newlines inside a cell are flattened, or a copied row silently changes
+  shape when pasted.
+* The shortcut is `WidgetWithChildrenShortcut`, not application-wide: several grids
+  are open at once and an application shortcut would fire them all, last one winning
+  the clipboard.
+
+## Exporting the review
+
+"Export this table to Excel" in the Billable review tab writes the rows as shown to
+their own workbook, filterable and frozen, with a header line naming the week and
+the time it was written — the file leaves the app, and on somebody's desktop a week
+later a bare grid says nothing about which week it covers. The summary block is
+deliberately not included: the table only, as asked. A failed write is reported
+rather than raised; a traceback over a locked file would be out of proportion to a
+convenience beside the real workbook.
+
+## Two display fixes found by rendering it
+
+* The Signal column was 210px and elided merged names —
+  "Internal work outweighed client work + Most of the week on one ticket" is a real
+  value, not a contrived one. Now 330px.
+* The heading read "352 flag(s)" above a 231-row table. It now reports both, since
+  the per-signal summary counts flags while the grid shows rows, and two numbers
+  that disagree with no explanation read as a bug.

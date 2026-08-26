@@ -15,7 +15,9 @@ from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from wtr.core.billable_review import Flag, distinct_hours, summarise
+from wtr.core.billable_review import (
+    Flag, distinct_hours, merge_flags, summarise,
+)
 from wtr.report import brand
 
 SHEET_NAME = "Billable Review"
@@ -95,15 +97,20 @@ def write_billable_sheet(workbook: Workbook, flags: Sequence[Flag],
         cell.fill = brand.HEADER_FILL
     row += 1
 
-    for flag in flags:
-        ws.cell(row=row, column=1, value=SIGNAL_NAMES.get(flag.kind, flag.kind))
+    # One row per time entry, carrying every reason it tripped. Two signals
+    # about the same entry were two near-identical rows, which is noise; two
+    # DIFFERENT entries that share a person, ticket and duration are not the
+    # same row, which is why this merges on the ledger's entry id, not those.
+    for flag in merge_flags(flags):
+        ws.cell(row=row, column=1,
+                value=" + ".join(SIGNAL_NAMES.get(k, k) for k in flag.kinds))
         ws.cell(row=row, column=2, value=flag.user)
-        # Text, not a number: a ticket id is an identifier, and Excel right-aligning
-        # it next to real hours invites reading it as a quantity.
+        # Text, not a number: a ticket id is an identifier, and Excel
+        # right-aligning it beside real hours invites reading it as a quantity.
         ws.cell(row=row, column=3, value=str(flag.ticket))
-        ws.cell(row=row, column=4, value=round(flag.hours, 2)) \
-            .number_format = brand.HOURS_FORMAT
-        ws.cell(row=row, column=5, value=flag.detail)
+        hours_cell = ws.cell(row=row, column=4, value=round(flag.hours, 2))
+        hours_cell.number_format = brand.HOURS_FORMAT
+        ws.cell(row=row, column=5, value="  |  ".join(flag.details))
         row += 1
 
     ws.auto_filter.ref = (f"A{header_row}:"

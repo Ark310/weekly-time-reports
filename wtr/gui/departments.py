@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from wtr.core.calendar import week_label
 from wtr.gui import palette
+from wtr.gui.gridcopy import enable_copy
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
     from wtr.core.model import WeeklyReport
@@ -44,6 +45,7 @@ class DepartmentsPane(QWidget):
         self.heading.setObjectName("previewHeading")
 
         self.table = QTableWidget(0, len(COLUMNS))
+        enable_copy(self.table)
         self.table.setHorizontalHeaderLabels([name for name, _ in COLUMNS])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

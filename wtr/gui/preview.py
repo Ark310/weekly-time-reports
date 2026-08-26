@@ -340,4 +340,8 @@ def _table(columns: tuple[tuple[str, int], ...]) -> QTableWidget:
     # Scroll rather than squash when the window is narrower than the columns.
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+    # Ctrl+C and a right-click Copy. Qt gives a table selection but no copy at all,
+    # so every figure in this app previously had to be retyped.
+    from wtr.gui.gridcopy import enable_copy
+    enable_copy(table)
     return table

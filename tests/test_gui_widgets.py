@@ -1551,6 +1551,7 @@ def test_the_billable_pane_lists_every_flag(qapp):
     pane.show_flags(_billable_flags())
     assert pane.row_count() == 2
     assert "2 flag(s)" in pane.heading_text()
+    assert "2 row(s)" in pane.heading_text()
 
 
 def test_the_billable_pane_names_the_signals_in_plain_english(qapp):
@@ -1569,10 +1570,11 @@ def test_the_billable_pane_reports_the_distinct_total_not_the_sum_of_signals(qap
     from wtr.gui.billable_pane import BillableReviewPane
 
     pane = BillableReviewPane()
-    pane.show_flags([Flag("large_entry", "a", "1", 6.0, "x"),
-                     Flag("closed_ticket", "a", "1", 6.0, "x"),
-                     Flag("stale_ticket", "a", "1", 6.0, "x")])
+    pane.show_flags([Flag("large_entry", "a", "1", 6.0, "x", "77"),
+                     Flag("closed_ticket", "a", "1", 6.0, "x", "77"),
+                     Flag("stale_ticket", "a", "1", 6.0, "x", "77")])
     assert "6.00 h" in pane.heading_text(), pane.heading_text()
+    assert pane.row_count() == 1, "one entry, three reasons, one row"
 
 
 def test_a_clean_week_says_so_in_the_billable_pane(qapp):
@@ -1616,3 +1618,139 @@ def test_the_billable_tab_is_present_and_pops_out(qapp, monkeypatch, tmp_path):
     index = win.open_table_tab("billable")
     assert index is not None
     assert "Billable review" in win.top_tabs.tabText(index)
+
+
+# --- copying out of the grids ---------------------------------------------
+
+def _grid(qapp, rows):
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    from wtr.gui.preview import _table
+
+    table = _table((("Member", 120), ("Hours", 80)))
+    table.setRowCount(len(rows))
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            table.setItem(r, c, QTableWidgetItem(value))
+    return table
+
+
+def test_a_grid_copies_as_tab_separated_text(qapp):
+    """Qt gives tables a selection but no copy at all, so every figure in this app
+    previously had to be retyped. Tabs are what spreadsheets paste as columns."""
+    from wtr.gui.gridcopy import selection_as_tsv
+
+    text = selection_as_tsv(_grid(qapp, [["m.duarte", "33.50"], ["moretti", "9.76"]]))
+    assert text.splitlines()[0] == "Member\tHours"
+    assert "m.duarte\t33.50" in text
+
+
+def test_copying_with_nothing_selected_takes_the_whole_grid(qapp):
+    """Pressing Ctrl+C on a grid you have not clicked into should give you the
+    grid, not silence."""
+    from wtr.gui.gridcopy import selection_as_tsv
+
+    table = _grid(qapp, [["a", "1"], ["b", "2"], ["c", "3"]])
+    table.clearSelection()
+    assert len(selection_as_tsv(table).splitlines()) == 4      # header + 3
+
+
+def test_copying_a_selection_takes_only_that_block(qapp):
+    from wtr.gui.gridcopy import selection_as_tsv
+
+    table = _grid(qapp, [["a", "1"], ["b", "2"], ["c", "3"]])
+    table.setRangeSelected(
+        __import__("PySide6.QtWidgets", fromlist=["QTableWidgetSelectionRange"])
+        .QTableWidgetSelectionRange(1, 0, 1, 1), True)
+    lines = selection_as_tsv(table).splitlines()
+    assert len(lines) == 2 and lines[1] == "b\t2"
+
+
+def test_a_copied_cell_cannot_become_a_formula_when_pasted(qapp):
+    """The export sheet really did carry a description beginning "=?iso-8859-1?Q?".
+    Pasted into Excel unescaped that becomes a broken formula."""
+    from wtr.gui.gridcopy import selection_as_tsv
+
+    text = selection_as_tsv(_grid(qapp, [["=?iso-8859-1?Q?FW:", "1"]]))
+    assert "'=?iso-8859-1?Q?FW:" in text
+
+
+def test_tabs_inside_a_cell_do_not_split_it_into_extra_columns(qapp):
+    """Otherwise a copied row silently changes shape when pasted."""
+    from wtr.gui.gridcopy import selection_as_tsv
+
+    text = selection_as_tsv(_grid(qapp, [["a\tb", "1"]]))
+    assert text.splitlines()[1].count("\t") == 1
+
+
+def test_every_grid_in_the_window_can_be_copied(qapp, monkeypatch, tmp_path):
+    """"All the grids", not just the one that prompted it."""
+    from PySide6.QtGui import QKeySequence
+
+    win = _window(monkeypatch, tmp_path)
+    grids = [win.preview.members, win.preview.deviations, win.departments.table,
+             win.billable.table, win.roster_editor.table, win.selection_tree.tree]
+    for grid in grids:
+        shortcuts = [a.shortcut() for a in grid.actions()]
+        assert QKeySequence.StandardKey.Copy in [
+            QKeySequence.StandardKey.Copy for s in shortcuts
+            if s == QKeySequence(QKeySequence.StandardKey.Copy)], grid
+
+
+# --- exporting the billable review ----------------------------------------
+
+def test_the_export_button_is_disabled_until_there_is_something_to_export(qapp):
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    assert not pane.export_button.isEnabled()
+    pane.show_flags(_billable_flags(), week="08-17 to 08-22")
+    assert pane.export_button.isEnabled()
+
+
+def test_exporting_writes_the_rows_with_a_header_naming_the_week(qapp, tmp_path):
+    """The file leaves the app. On somebody's desktop a week later a bare grid says
+    nothing about which week it covers."""
+    from openpyxl import load_workbook
+
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags(), week="08-17 to 08-22")
+    out = tmp_path / "review.xlsx"
+    assert pane.export_dialog(str(out)) is not None
+
+    ws = load_workbook(out).active
+    cells = [str(c.value) for row in ws.iter_rows() for c in row if c.value]
+    assert any("08-17 to 08-22" in c for c in cells)
+    assert any("m.duarte" in c for c in cells)
+    assert ws.auto_filter.ref and ws.freeze_panes
+
+
+def test_the_export_carries_only_the_table_not_the_summary(qapp, tmp_path):
+    """Asked for explicitly: the table only."""
+    from openpyxl import load_workbook
+
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags(), week="08-17 to 08-22")
+    out = tmp_path / "review.xlsx"
+    pane.export_dialog(str(out))
+    cells = " ".join(str(c.value) for row in load_workbook(out).active.iter_rows()
+                     for c in row if c.value)
+    assert "Distinct hours involved" not in cells
+
+
+def test_a_failed_export_is_reported_rather_than_raising(qapp, tmp_path):
+    """A convenience beside the real workbook; a traceback over a locked file
+    would be out of all proportion."""
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags(), week="08-17 to 08-22")
+    blocked = tmp_path / "dir.xlsx"
+    blocked.mkdir()                       # a directory where a file must go
+
+    assert pane.export_dialog(str(blocked)) is None
+    assert "could not write" in pane.export_status.text().lower()
