@@ -102,9 +102,51 @@ class RunResult:
     # rebuild it on the next launch without touching the portal. Optional, because
     # a result restored FROM that cache has nothing new to cache.
     snapshot: Mapping[str, object] | None = None
+    # Internal hours that may be unbilled client work. A tuple like `records`,
+    # because this crosses the thread boundary too.
+    billable_flags: Sequence[object] = ()
+    billable_note: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "records", tuple(self.records))
+        object.__setattr__(self, "billable_flags", tuple(self.billable_flags))
+
+
+def _billable_review(request, report, records, ticket_fetcher):
+    """Run the billable review. Returns (flags, note) and never raises.
+
+    **Skipped when no ticket fetcher was supplied.** This function is reached with a
+    fake `fetcher` in every pipeline test, and defaulting to the real portal fetcher
+    here would have every one of them open a browser and log in -- the exact thing
+    the fetcher seam exists to prevent. The real caller passes the real fetcher
+    explicitly.
+
+    Wrapped in try/except because the review is an EXTRA: the weekly numbers do not
+    depend on the tickets report, and losing a run because a second export was slow
+    would be the wrong trade. The note carries the reason, so "nothing flagged" is
+    never confused with "we could not look".
+    """
+    if ticket_fetcher is None:
+        # None, not () -- the difference matters downstream: a review that RAN and
+        # found nothing must write its sheet saying so, while a review that never
+        # ran must not imply a clean week.
+        return None, ""
+
+    from wtr.core.billable_review import review
+
+    try:
+        tickets, ticket_devs = ticket_fetcher(request.settings)
+    except Exception as exc:                      # noqa: BLE001 - extra, not core
+        return [], (f"The tickets report could not be fetched "
+                    f"({type(exc).__name__}: {exc}), so the checks that need "
+                    f"ticket status or age were skipped.")
+    report.deviations.extend(ticket_devs)
+    note = "" if tickets else (
+        "No ticket facts were available, so the checks that need ticket status or "
+        "age were skipped. Entry size and single-ticket concentration are still "
+        "reported.")
+    users = [m.username for d in report.departments for m in d.members]
+    return list(review(records, tickets, report.window, users=users)), note
 
 
 def _settings_from_cfg(cfg: Mapping[str, object]) -> Settings:
@@ -144,6 +186,7 @@ def run_pipeline(
     request: RunRequest,
     *,
     fetcher: _Fetcher,
+    ticket_fetcher=None,
     progress: _Progress | None = None,
 ) -> RunResult:
     """Portal -> engine -> workbook. No PySide6 import anywhere in this
@@ -183,11 +226,16 @@ def run_pipeline(
     )
     report.deviations.extend(fetch_deviations)
 
+    flags, billable_note = _billable_review(request, report, records,
+                                            ticket_fetcher)
+
     notify(WRITE_STEP_LABEL, _TOTAL_STEPS - 1, _TOTAL_STEPS)
     target = output_path(request.output_root, report.window)
     # WorkbookLocked (and anything else write_workbook raises) propagates
     # exactly as raised -- see the module docstring.
-    written = write_workbook(report, target, raw_records=records)
+    written = write_workbook(report, target, raw_records=records,
+                            billable_flags=flags,
+                            billable_note=billable_note)
 
     # Carried back so the window can cache this run and rebuild it on next
     # launch. Kept as plain inputs, not a finished report: rebuilding through
@@ -200,7 +248,8 @@ def run_pipeline(
         "selected": request.selected, "settings": settings, "records": records,
     }
     return RunResult(report=report, records=records, output_path=written,
-                     snapshot=snapshot)
+                     snapshot=snapshot, billable_flags=flags or (),
+                     billable_note=billable_note)
 
 
 class PortalWorker(QObject):
@@ -219,10 +268,18 @@ class PortalWorker(QObject):
         request: RunRequest,
         *,
         fetcher: _Fetcher | None = None,
+        ticket_fetcher=None,
     ) -> None:
         super().__init__()
         self._request = request
         self._fetcher = fetcher if fetcher is not None else _default_fetcher
+        # Only the REAL path gets the real tickets fetch. When a caller injected a
+        # fake fetcher and no ticket fetcher, the billable review is skipped rather
+        # than reaching for the portal behind the test's back.
+        if ticket_fetcher is None and fetcher is None:
+            from wtr.cli import _default_ticket_fetcher
+            ticket_fetcher = _default_ticket_fetcher
+        self._ticket_fetcher = ticket_fetcher
 
     @Slot()
     def run(self) -> None:
@@ -233,7 +290,9 @@ class PortalWorker(QObject):
         instead."""
         try:
             result = run_pipeline(
-                self._request, fetcher=self._fetcher, progress=self.progress.emit)
+                self._request, fetcher=self._fetcher,
+                ticket_fetcher=self._ticket_fetcher,
+                progress=self.progress.emit)
         except Exception as exc:                  # noqa: BLE001 - see docstring
             self.failed.emit(str(exc))
             return

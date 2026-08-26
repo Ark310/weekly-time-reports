@@ -104,6 +104,29 @@ def _default_fetcher(settings: dict, monday: date, today: date):
     return rows, rows, leaves, calendar_entries, users, deviations, records
 
 
+def _default_ticket_fetcher(settings: dict):
+    """Pull the All Tickets Report for the billable review.
+
+    A SEPARATE session from `_default_fetcher` on purpose. It costs one extra login
+    and one ~12s export, and it keeps the seven-element fetcher contract every fake
+    in the suite matches, while making sure a slow or missing tickets report can
+    never take the weekly report down with it.
+    """
+    from wtr.portal.browser import PortalBrowser
+    from wtr.portal.login import login
+    from wtr.portal.tickets import fetch_ticket_facts
+    from wtr.store.creds import load_password
+
+    username = settings.get("username")
+    if not username:
+        return {}, []
+    with tempfile.TemporaryDirectory() as tmp:
+        with PortalBrowser(settings["portal_url"],
+                           headless=settings.get("headless", True)) as browser:
+            login(browser, username, load_password(username))
+            return fetch_ticket_facts(browser, Path(tmp))
+
+
 def _email_report(cfg: dict, report, workbook_path, pdf_path, *,
                   sender=None, override_to=None) -> int:
     """Email the two outputs to the configured recipients. Returns an exit code.
@@ -144,7 +167,40 @@ def _email_report(cfg: dict, report, workbook_path, pdf_path, *,
     return 0
 
 
-def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
+def _billable_review(cfg, records, report, ticket_fetcher, users, *,
+                     fetch_was_injected: bool = False):
+    """Run the billable review. Returns (flags, note) and never raises.
+
+    The review is an extra: if the tickets report cannot be had, the weekly numbers
+    are still correct and still go out. The note carries the reason so a reader is
+    never left wondering whether "nothing flagged" meant "nothing to flag".
+    """
+    from wtr.core.billable_review import review
+
+    # Skipped when the caller injected a fetcher but no ticket fetcher: reaching
+    # for the real portal fetcher here would make every test with a fake fetcher
+    # open a browser and log in.
+    if fetch_was_injected and ticket_fetcher is None:
+        # None means "no review ran", which must not be reported as a clean week.
+        return None, ""
+    fetch = ticket_fetcher or _default_ticket_fetcher
+    try:
+        tickets, ticket_devs = fetch(cfg)
+    except Exception as exc:                      # noqa: BLE001 - extra, not core
+        return [], (f"The tickets report could not be fetched "
+                    f"({type(exc).__name__}: {exc}), so the checks that need "
+                    f"ticket status or age were skipped.")
+    report.deviations.extend(ticket_devs)
+    note = ""
+    if not tickets:
+        note = ("No ticket facts were available, so the checks that need ticket "
+                "status or age were skipped. Entry size and single-ticket "
+                "concentration are still reported.")
+    return review(records, tickets, report.window, users=users), note
+
+
+def run(argv: Sequence[str], *, fetcher=None, ticket_fetcher=None,
+        today: date | None = None) -> int:
     args = parse_args(argv)
     today = today or date.today()
     monday = resolve_monday(args.week, today)
@@ -191,9 +247,22 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
         prior_ledger_rows=prior_rows)
     report.deviations.extend(list(fetch_devs) + roster_devs)
 
+    flags, billable_note = _billable_review(
+        cfg, records, report, ticket_fetcher,
+        [m.username for d in report.departments for m in d.members],
+        fetch_was_injected=fetcher is not None)
+
     target = output_path(root, window)
-    written = write_workbook(report, target, raw_records=records)
+    written = write_workbook(
+        report, target, raw_records=records,
+        billable_flags=flags,
+        billable_note=billable_note)
     print(f"Wrote {written}")
+    if flags:
+        from wtr.core.billable_review import distinct_hours
+        print(f"Billable review: {len(flags)} flag(s) over "
+              f"{distinct_hours(flags):,.2f} h of internal non-billable time "
+              f"(see the Billable Review sheet)")
 
     pdf_written = None
     if args.pdf or args.headless_email:

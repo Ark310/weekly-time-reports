@@ -349,8 +349,11 @@ def write_workbook(
     path: str | Path,
     *,
     raw_records: Iterable[Mapping[str, object]] | None = None,
+    billable_flags: Sequence[object] | None = None,
+    billable_note: str = "",
 ) -> Path:
-    """Write the workbook. Sheet order: General Report, export (if any), Validation.
+    """Write the workbook. Sheets: General Report, export (if any), Validation,
+    Billable Review (whenever a review was run, even if it found nothing).
 
     Written to a temp file in the target's own directory and then os.replace()d
     into place, so a failure partway through (disk full, process killed) leaves
@@ -390,6 +393,11 @@ def write_workbook(
             _write_export_sheet(workbook, records)
 
         write_validation_sheet(workbook, report)
+        if billable_flags is not None:
+            # Written even when empty: a sheet that disappears on a clean week is
+            # indistinguishable from a feature that broke.
+            from wtr.report.billable_sheet import write_billable_sheet
+            write_billable_sheet(workbook, list(billable_flags), note=billable_note)
         workbook.save(tmp_path)
         try:
             os.replace(tmp_path, target)

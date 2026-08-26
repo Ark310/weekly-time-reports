@@ -591,3 +591,75 @@ Also standing: `eden.jamie` logged 18-43 hours in every one of the four windows 
 is still not on the roster; `lowell.bailey`, `elliot.mika` and `n.bishop` have leave
 records with no roster entry; and 12.67 hours were logged on Sunday 2026-08-02,
 excluded from the six day columns by design.
+
+
+---
+
+# v0.0.8 — the billable review (2026-08-26)
+
+## The opportunity, measured
+
+`Contoso` is by far the largest "client" in the time ledger: **18,206 rows and
+25,195 hours YTD at 20.0% billable**, where every real client runs 37-79%
+(Wide World Importers 71%, Northwind 78.5%, Adventure Works 68%). In the week of Aug 17-22
+alone, **562.4 of 636.5 Contoso hours were non-billable**.
+
+The All Tickets Report — 60,239 rows, 12.4 MB, 12 seconds to export — makes that
+sliceable. It carries `id`, `organization`, `status`, `status group`,
+`days since reported` and `days since update`, and **432 of the 434 Contoso
+tickets in that week matched by id**. Joining the two:
+
+| signal | that week |
+|---|---|
+| most of the week on one internal ticket | 15 people, 345.8 h |
+| ticket status is `Closed` | 181 entries, 251.9 h |
+| ticket not updated in over 90 days | 119 entries, 168.4 h |
+| single non-billable entry over 2.5 h | 27 entries, 94.7 h |
+| **ticket belongs to a paying client** | **6 entries, 6.9 h** |
+
+Distinct hours involved, counting each entry once: **285.4**.
+
+Worst individual cases: `m.duarte` 91% of a 36.75 h week on internal ticket #47845,
+every hour non-billable; `B.Bailey` 92% on #42310; `A.Patel` repeatedly logging 5-6 h
+entries against #51983, **last updated 385 days ago**.
+
+## Rules, as agreed
+
+* **Over 2.5 h** means a single entry, not a daily or weekly total.
+* **Concentration is measured against the person's TOTAL week**, not their internal
+  time only — otherwise somebody with one small internal entry and a full week of
+  client work reads as 100%.
+* Concentration additionally requires that **some of it went unbilled**. Somebody
+  assigned to one internal project full time and billing every hour has missed no
+  opportunity, and flagging them is the noise that trains people to ignore the list.
+* Billable entries and real-client work are never flagged.
+
+## Things that would have quietly broken it
+
+* **The portal spells the org `"Contoso "` with a trailing space** in the tickets
+  report and `"Contoso"` in the time ledger. An exact match finds nothing, and the
+  whole module would have reported "all clear" for ever.
+* **`client_owned_ticket` carries the fewest hours (6.9 of 285)** yet is the only
+  signal naming a client who could have been billed. Sorted by hours alone the most
+  actionable rows landed near row 300, so that signal now sorts first regardless of
+  size.
+* **The per-signal totals overlap on purpose** — one entry on a closed, stale,
+  client-owned ticket is three rows — so their sum is not an opportunity total.
+  Both the sheet and the pane state a separate distinct-hours figure, and
+  `distinct_hours()` excludes the concentration aggregate because it sums entries
+  already counted individually.
+* **The tickets fetch is a SEPARATE seam with its own browser session.** That keeps
+  the seven-element fetcher contract every fake in the suite matches, and means a
+  slow or missing tickets report cannot take the weekly report down with it. It is
+  also **opt-in**: with a fake `fetcher` and no `ticket_fetcher`, the review is
+  skipped rather than reaching for the real portal — otherwise every pipeline test
+  would have opened a browser and logged in.
+* **`None` flags means "no review ran"; `[]` means "ran, found nothing".** The sheet
+  is written in the second case and not the first, so a skipped review never implies
+  a clean week.
+
+## Where it lives
+
+A "Billable review" tab in the app (with a pop-out, like the other tables) and a
+"Billable Review" sheet in the workbook, filterable and frozen. **Deliberately not
+in the PDF** — agreed, to keep that a clean management summary.

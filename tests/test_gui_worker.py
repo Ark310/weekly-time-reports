@@ -137,7 +137,7 @@ def test_workbook_locked_survives_run_pipeline_as_itself(tmp_path, monkeypatch):
     """
     import wtr.gui.worker as worker
 
-    def locked_write(report, path, *, raw_records=None):
+    def locked_write(report, path, *, raw_records=None, **kw):
         raise WorkbookLocked("close it in Excel and retry")
 
     monkeypatch.setattr(worker, "write_workbook", locked_write)
@@ -182,7 +182,7 @@ def test_the_worker_preserves_the_workbook_locked_message_not_a_generic_string(
     failure, or Task 10 has nothing useful to show the user."""
     import wtr.gui.worker as worker
 
-    def locked_write(report, path, *, raw_records=None):
+    def locked_write(report, path, *, raw_records=None, **kw):
         raise WorkbookLocked("close it in Excel and retry")
 
     monkeypatch.setattr(worker, "write_workbook", locked_write)
@@ -191,3 +191,68 @@ def test_the_worker_preserves_the_workbook_locked_message_not_a_generic_string(
     w.failed.connect(failures.append)
     w.run()
     assert failures and "close it in excel" in failures[0].lower()
+
+
+# --- the billable review, carried through the pipeline --------------------
+
+def _flagging_tickets(settings):
+    """A fake ticket fetcher: one closed internal ticket."""
+    from wtr.core.billable_review import TicketFacts
+
+    return {"47845": TicketFacts("47845", organization="Contoso ",
+                                 status="Closed", days_since_update=400)}, []
+
+
+def test_no_ticket_fetcher_means_no_review_and_no_portal_contact(tmp_path):
+    """This is the guard that matters. Every pipeline test injects a fake fetcher;
+    defaulting to the real tickets fetch here would have all of them open a browser
+    and log in behind the test's back."""
+    result = run_pipeline(_request(tmp_path), fetcher=_fake_fetcher)
+    assert result.billable_flags == ()
+    assert result.billable_note == ""
+
+    from openpyxl import load_workbook
+    assert "Billable Review" not in load_workbook(result.output_path).sheetnames
+
+
+def test_an_injected_ticket_fetcher_produces_flags_and_a_sheet(tmp_path):
+    from openpyxl import load_workbook
+
+    result = run_pipeline(_request(tmp_path), fetcher=_fake_fetcher,
+                          ticket_fetcher=_flagging_tickets)
+    assert "Billable Review" in load_workbook(result.output_path).sheetnames
+    assert isinstance(result.billable_flags, tuple), "must cross the thread boundary"
+
+
+def test_a_tickets_report_failure_does_not_lose_the_run(tmp_path):
+    """The weekly numbers do not depend on the tickets report. Losing a whole run
+    because a second export was slow would be the wrong trade."""
+    def broken(settings):
+        raise RuntimeError("the tickets report timed out")
+
+    result = run_pipeline(_request(tmp_path), fetcher=_fake_fetcher,
+                          ticket_fetcher=broken)
+    assert result.report is not None
+    assert result.output_path.exists()
+    assert "timed out" in result.billable_note
+
+
+def test_no_ticket_facts_says_which_checks_were_skipped(tmp_path):
+    """"Nothing flagged" must never be confused with "we could not look"."""
+    result = run_pipeline(_request(tmp_path), fetcher=_fake_fetcher,
+                          ticket_fetcher=lambda settings: ({}, []))
+    assert "skipped" in result.billable_note.lower()
+
+
+def test_a_tickets_report_deviation_reaches_the_report(tmp_path):
+    """So an unavailable report is visible on the Validation sheet too."""
+    from wtr.core.model import Deviation
+
+    def unavailable(settings):
+        return {}, [Deviation("tickets_report_unavailable", "All Tickets Report",
+                              "could not be exported")]
+
+    result = run_pipeline(_request(tmp_path), fetcher=_fake_fetcher,
+                          ticket_fetcher=unavailable)
+    assert any(d.kind == "tickets_report_unavailable"
+               for d in result.report.deviations)

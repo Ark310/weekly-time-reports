@@ -30,6 +30,7 @@ from wtr import __version__
 from wtr.cli import output_path, resolve_monday
 from wtr.core.calendar import prior_windows, week_label, week_window
 from wtr.gui import assets, palette
+from wtr.gui.billable_pane import BillableReviewPane
 from wtr.gui.departments import DepartmentsPane
 from wtr.gui.email_panel import EmailPanel
 from wtr.gui.preview import PreviewPane
@@ -56,7 +57,8 @@ _CLOSE_SIDE = QTabBar.ButtonPosition.RightSide
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, parent: QWidget | None = None, *, fetcher=None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, fetcher=None,
+                 ticket_fetcher=None) -> None:
         """`fetcher` is a seam, mirroring `wtr.cli.run(fetcher=...)`.
 
         Without it the Run path could only be exercised against the live portal,
@@ -64,6 +66,7 @@ class MainWindow(QMainWindow):
         """
         super().__init__(parent)
         self._fetcher = fetcher
+        self._ticket_fetcher = ticket_fetcher
         self.setWindowTitle(WINDOW_TITLE)
         self.setStyleSheet(palette.stylesheet())
 
@@ -173,9 +176,12 @@ class MainWindow(QMainWindow):
                      self.preview):
             pane.set_state(self.state)
 
+        self.billable = BillableReviewPane()
+
         self.results = QTabWidget()
         self.results.addTab(self.preview, "Members")
         self.results.addTab(self.departments, "Departments")
+        self.results.addTab(self.billable, "Billable review")
 
         # Pop a table into its own full-window tab. The results pane shares width
         # with the config panes, so a wide table is cramped there however much it
@@ -183,13 +189,16 @@ class MainWindow(QMainWindow):
         self.popout_members = QPushButton("Open Members in a tab")
         self.popout_departments = QPushButton("Open Departments in a tab")
         self.popout_deviations = QPushButton("Open Deviations in a tab")
+        self.popout_billable = QPushButton("Open Billable review in a tab")
         self.popout_members.clicked.connect(lambda: self.open_table_tab("members"))
         self.popout_departments.clicked.connect(
             lambda: self.open_table_tab("departments"))
         self.popout_deviations.clicked.connect(
             lambda: self.open_table_tab("deviations"))
+        self.popout_billable.clicked.connect(
+            lambda: self.open_table_tab("billable"))
         for button in (self.popout_members, self.popout_departments,
-                       self.popout_deviations):
+                       self.popout_deviations, self.popout_billable):
             button.setEnabled(False)
 
         popouts = QHBoxLayout()
@@ -197,6 +206,7 @@ class MainWindow(QMainWindow):
         popouts.addWidget(self.popout_members)
         popouts.addWidget(self.popout_departments)
         popouts.addWidget(self.popout_deviations)
+        popouts.addWidget(self.popout_billable)
         popouts.addStretch(1)
 
         results_holder = QWidget()
@@ -369,7 +379,8 @@ class MainWindow(QMainWindow):
         self._log(f"Starting run for {week_label(week_window(monday))}")
 
         self._thread = QThread(self)
-        self._worker = PortalWorker(request, fetcher=self._fetcher)
+        self._worker = PortalWorker(request, fetcher=self._fetcher,
+                                    ticket_fetcher=self._ticket_fetcher)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
@@ -388,7 +399,8 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         request = self._build_request()
-        worker = PortalWorker(request, fetcher=self._fetcher)
+        worker = PortalWorker(request, fetcher=self._fetcher,
+                                    ticket_fetcher=self._ticket_fetcher)
         worker.progress.connect(self._on_progress)
         worker.finished.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
@@ -439,7 +451,7 @@ class MainWindow(QMainWindow):
             action.setEnabled(True)
         for button in (self.save_button, self.save_pdf_button, self.email_button,
                        self.popout_members, self.popout_departments,
-                       self.popout_deviations):
+                       self.popout_deviations, self.popout_billable):
             button.setEnabled(True)
         self.email_panel.set_report_available(True)
         self._log(f"Showing the last report pulled ({saved_at}). "
@@ -479,6 +491,11 @@ class MainWindow(QMainWindow):
             pane = _DeviationsPane()
             pane.show_report(report)
             title = f"Deviations ({len(report.deviations)})"
+        elif which == "billable":
+            pane = BillableReviewPane()
+            pane.show_flags(self._result.billable_flags,
+                            self._result.billable_note)
+            title = f"Billable review ({len(self._result.billable_flags)})"
         else:
             raise ValueError(f"unknown table {which!r}")
 
@@ -527,7 +544,11 @@ class MainWindow(QMainWindow):
         if self._result is None:
             return
         for key, pane in list(self._table_tabs.items()):
-            pane.show_report(self._result.report)
+            if key == "billable":
+                pane.show_flags(self._result.billable_flags,
+                                self._result.billable_note)
+            else:
+                pane.show_report(self._result.report)
             index = self.top_tabs.indexOf(pane)
             if index >= 0 and key == "deviations":
                 self.top_tabs.setTabText(
@@ -568,6 +589,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         self.preview.show_report(result.report)
         self.departments.show_report(result.report)
+        self.billable.show_flags(result.billable_flags, result.billable_note)
         # All three together: enabling only some of them left the File-menu
         # Email item greyed out forever while the Email tab's button worked,
         # which reads as a broken menu.
@@ -575,7 +597,7 @@ class MainWindow(QMainWindow):
             action.setEnabled(True)
         for button in (self.save_button, self.save_pdf_button, self.email_button,
                        self.popout_members, self.popout_departments,
-                       self.popout_deviations):
+                       self.popout_deviations, self.popout_billable):
             button.setEnabled(True)
         self.email_panel.set_report_available(True)
         self._refresh_table_tabs()

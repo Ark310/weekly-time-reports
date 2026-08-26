@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 from wtr.core.model import RosterEntry, Settings
 from wtr.gui.roster_editor import COL, RosterEditor
 from wtr.gui.selection_tree import SelectionTree
+from wtr.gui import palette
 from wtr.gui.state import AppState
 
 
@@ -1528,3 +1529,90 @@ def test_the_scheduled_run_emails_the_weekly_list_not_the_test_list(tmp_path):
     sent: list = []
     cli_tests._run_email(["--week", "2026-01-26"], tmp_path, sent)
     assert sent[0]["to"] == ["user@contoso.example"]
+
+
+# --- the Billable review tab ----------------------------------------------
+
+def _billable_flags():
+    from wtr.core.billable_review import Flag
+
+    return [
+        Flag("client_owned_ticket", "m.chen01", "77644", 1.42,
+             "1.42 h booked to internal work, but this ticket belongs to Fabrikam"),
+        Flag("closed_ticket", "m.duarte", "47845", 7.50,
+             "7.50 h logged non-billable against a closed ticket"),
+    ]
+
+
+def test_the_billable_pane_lists_every_flag(qapp):
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags())
+    assert pane.row_count() == 2
+    assert "2 flag(s)" in pane.heading_text()
+
+
+def test_the_billable_pane_names_the_signals_in_plain_english(qapp):
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags())
+    assert "Ticket belongs to a client" in pane.summary_text()
+    assert "client_owned_ticket" not in pane.summary_text()
+
+
+def test_the_billable_pane_reports_the_distinct_total_not_the_sum_of_signals(qapp):
+    """One entry can trip several signals, so summing them would overstate the
+    opportunity."""
+    from wtr.core.billable_review import Flag
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags([Flag("large_entry", "a", "1", 6.0, "x"),
+                     Flag("closed_ticket", "a", "1", 6.0, "x"),
+                     Flag("stale_ticket", "a", "1", 6.0, "x")])
+    assert "6.00 h" in pane.heading_text(), pane.heading_text()
+
+
+def test_a_clean_week_says_so_in_the_billable_pane(qapp):
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags([])
+    assert "Nothing flagged" in pane.heading_text()
+    assert pane.row_count() == 0
+
+
+def test_the_billable_pane_shows_why_a_check_was_skipped(qapp):
+    """"Nothing flagged" must never be confused with "we could not look"."""
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags([], "No ticket facts were available, so status checks were skipped.")
+    assert "skipped" in pane.note_text().lower()
+
+
+def test_only_the_client_owned_rows_are_tinted(qapp):
+    """Tinting every row would make the tint mean nothing. This is the only signal
+    that names a client who could have been billed."""
+    from wtr.gui.billable_pane import BillableReviewPane
+
+    pane = BillableReviewPane()
+    pane.show_flags(_billable_flags())
+    tinted = [row for row in range(pane.row_count())
+              if pane.table.item(row, 0).background().color().name().lower()
+              == palette.RED_FLAG_BG]
+    assert len(tinted) == 1
+
+
+def test_the_billable_tab_is_present_and_pops_out(qapp, monkeypatch, tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    tabs = [win.results.tabText(i) for i in range(win.results.count())]
+    assert "Billable review" in tabs
+
+    win.run_synchronously()
+    assert win.popout_billable.isEnabled()
+    index = win.open_table_tab("billable")
+    assert index is not None
+    assert "Billable review" in win.top_tabs.tabText(index)
