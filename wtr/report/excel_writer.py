@@ -229,11 +229,37 @@ def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
         r_range = f"R{HEADER_ROW + 1}:R{total_row}"
         ws.conditional_formatting.add(r_range, brand.strong_red_rule(2))
         ws.conditional_formatting.add(r_range, brand.amber_rule(1))
+    _renumber_conditional_priorities(ws)
 
     for column, width in COL_WIDTHS.items():
         ws.column_dimensions[column].width = width
     ws.freeze_panes = ws.cell(row=HEADER_ROW + 1, column=2)
     return ws
+
+
+def _renumber_conditional_priorities(ws) -> None:
+    """Make every cfRule priority unique on this sheet, keeping their order.
+
+    **This is what made Excel demand a repair before it would open the workbook.**
+    Excel requires conditional-formatting priorities to be unique within a
+    worksheet. openpyxl auto-numbers each rule as it is added (1, 2, 3 ...), while
+    `brand.strong_red_rule` and `brand.amber_rule` pin 1 and 2 explicitly to fix
+    their precedence against each other. With ten auto-numbered rules already on
+    the sheet, that produced priorities 1 and 2 twice over -- invalid, so Excel
+    repaired the file, and repairing silently drops the formatting it objected to.
+
+    The pinned values are still the right idea: precedence between those two rules
+    must not depend on which `add()` call happens first. Sorting by the existing
+    priority preserves exactly that ordering -- Python's sort is stable, so rules
+    that tie keep the order they were added in -- and then renumbering sequentially
+    satisfies Excel. Ordering *between* disjoint ranges carries no meaning, so
+    interleaving them is harmless.
+
+    Call this once, after every `conditional_formatting.add()` for the sheet.
+    """
+    rules = [rule for cf in ws.conditional_formatting for rule in cf.rules]
+    for index, rule in enumerate(sorted(rules, key=lambda r: r.priority or 0), start=1):
+        rule.priority = index
 
 
 def _dept_rows(member_ranges: Sequence[tuple[int, int]]) -> str:
@@ -259,12 +285,43 @@ def _union_headers(records: Sequence[Mapping[str, object]]) -> list[str]:
     return list(seen)
 
 
+def _force_text(cell, value: object) -> None:
+    """Store a leading-"=" string as text, so Excel never parses it as a formula.
+
+    **This is what made Excel demand a repair before it would open the workbook.**
+    openpyxl turns any string beginning with "=" into a formula: it strips the "="
+    and writes the remainder inside `<f>`. Portal free text really does contain
+    such values -- a ticket description arrived as an RFC 2047 encoded mail
+    subject:
+
+        =?iso-8859-1?Q?FW:_[Future-Ready_Program]_Mandatory_Customer_Accounts_...
+
+    which is not valid Excel syntax, so the file was invalid. Measured: **one such
+    row out of 42,038** was enough. Excel automation could not open the workbook at
+    all, not even with CorruptLoad=xlRepairFile, and interactively it demanded a
+    repair -- which silently discards the content it objects to.
+
+    Only "=" matters here: openpyxl's value setter treats "+", "-" and "@" as
+    ordinary text (verified -- "-9.72" is written as an inline string), so widening
+    this would change nothing except which cells get a redundant type assignment.
+    """
+    if isinstance(value, str) and value.startswith("="):
+        cell.data_type = "s"
+
+
 def _write_export_sheet(workbook: Workbook, records: Sequence[Mapping[str, object]]) -> None:
     ws = workbook.create_sheet("export")
     headers = list(_union_headers(records))
     ws.append(headers)
     for record in records:
-        ws.append([record.get(h) for h in headers])
+        values = [record.get(h) for h in headers]
+        ws.append(values)
+        # The `any()` guard keeps this off the hot path: 42,000 rows of portal data
+        # carried exactly one such cell, so paying for a per-cell fixup on every row
+        # would be a lot of work to change nothing.
+        if any(isinstance(v, str) and v.startswith("=") for v in values):
+            for cell, value in zip(ws[ws.max_row], values):
+                _force_text(cell, value)
 
 
 class WorkbookLocked(Exception):

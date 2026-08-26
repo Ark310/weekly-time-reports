@@ -547,3 +547,92 @@ def test_the_split_written_to_the_sheet_reconciles_with_the_grand_total(tmp_path
         h = ws.cell(row=row, column=8).value or 0.0
         assert u + v == pytest.approx(h, abs=0.01), member.username
     wb.close()
+
+
+# --- portal text that looks like a formula ---------------------------------
+
+def _export_xml(path):
+    import zipfile
+    return zipfile.ZipFile(path).read("xl/worksheets/sheet2.xml").decode()
+
+
+def test_a_leading_equals_in_portal_text_is_not_written_as_a_formula(tmp_path):
+    """The defect behind "the Excel was broken and had to be repaired".
+
+    openpyxl turns any string starting with "=" into a formula: it drops the "="
+    and writes the rest inside <f>. One real ticket description out of 42,038 was
+    an RFC 2047 encoded mail subject starting with "=?iso-8859-1?Q?...", which is
+    not valid Excel syntax. Excel then refused to open the workbook at all through
+    automation -- not even with CorruptLoad=xlRepairFile -- and interactively
+    demanded a repair, which silently discards what it objects to.
+    """
+    subject = "=?iso-8859-1?Q?FW:_[Future-Ready_Program]_Mandatory_Accounts?="
+    records = [{"UserName": "a.kendall", "SupportDesc": subject, "DURATION": "0.82"}]
+    out = tmp_path / "w.xlsx"
+    write_workbook(sample_report(), out, raw_records=records)
+
+    xml = _export_xml(out)
+    assert "<f>" not in xml, "the description was written as a formula again"
+    assert "iso-8859-1" in xml, "the text must survive, not be dropped"
+
+
+def test_the_formula_looking_text_keeps_its_leading_equals(tmp_path):
+    """Storing it as text must not quietly edit the audit trail."""
+    records = [{"UserName": "a", "SupportDesc": "=SUM(A1:A2) was in the ticket"}]
+    out = tmp_path / "w.xlsx"
+    write_workbook(sample_report(), out, raw_records=records)
+
+    from openpyxl import load_workbook
+    ws = load_workbook(out)["export"]
+    values = [c.value for row in ws.iter_rows() for c in row]
+    assert "=SUM(A1:A2) was in the ticket" in values
+
+
+def test_ordinary_rows_are_untouched_by_the_guard(tmp_path):
+    """A negative number as text stays exactly as it was: openpyxl only treats a
+    leading "=" as a formula, so widening the guard would change nothing."""
+    records = [{"UserName": "a", "DURATION": "-9.72", "TimeDesc": "+1 follow up"}]
+    out = tmp_path / "w.xlsx"
+    write_workbook(sample_report(), out, raw_records=records)
+
+    from openpyxl import load_workbook
+    ws = load_workbook(out)["export"]
+    values = [c.value for row in ws.iter_rows() for c in row]
+    assert "-9.72" in values and "+1 follow up" in values
+    assert "<f>" not in _export_xml(out)
+
+
+def test_conditional_formatting_priorities_are_unique(tmp_path):
+    """Excel requires cfRule priorities to be unique within a worksheet. brand.py
+    pins 1 and 2 on the two R-column rules to fix their precedence, which collided
+    with openpyxl's auto-numbering of the other ten."""
+    import re
+    import zipfile
+
+    out = tmp_path / "w.xlsx"
+    write_workbook(sample_report(), out)
+    sheet1 = zipfile.ZipFile(out).read("xl/worksheets/sheet1.xml").decode()
+    priorities = [int(p) for p in re.findall(r'<cfRule[^>]*priority="(\d+)"', sheet1)]
+    assert priorities, "no conditional formatting was written at all"
+    assert len(priorities) == len(set(priorities)), f"duplicates: {sorted(priorities)}"
+
+
+def test_strong_red_still_outranks_amber_after_renumbering(tmp_path):
+    """The pinned priorities existed for a reason: R=3 must render strong red, not
+    amber, whichever rule was added first. Renumbering must preserve that order."""
+    import re
+    import zipfile
+
+    out = tmp_path / "w.xlsx"
+    write_workbook(sample_report(), out)
+    sheet1 = zipfile.ZipFile(out).read("xl/worksheets/sheet1.xml").decode()
+    block = re.search(r'<conditionalFormatting sqref="R\d+:R\d+">.*?</conditionalFormatting>',
+                      sheet1, re.S)
+    assert block, "the R-column conditional formatting is missing"
+    rules = re.findall(r"<cfRule[^>]*>", block.group(0))
+    strong = [int(re.search(r'priority="(\d+)"', r).group(1))
+              for r in rules if "stopIfTrue" in r]
+    amber = [int(re.search(r'priority="(\d+)"', r).group(1))
+             for r in rules if "stopIfTrue" not in r]
+    assert strong and amber, f"expected both rules, got {rules}"
+    assert min(strong) < min(amber), "amber would now win over strong red"
