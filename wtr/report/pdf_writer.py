@@ -39,15 +39,61 @@ MARGIN_MM = 12.0
 
 MEMBER_COLUMNS: tuple[tuple[str, float, str], ...] = (
     # (heading, relative width, alignment)
-    ("Member", 2.4, "l"),
-    ("Department", 1.9, "l"),
-    ("Total", 1.0, "r"),
-    ("Reg", 0.8, "r"),
-    ("Abs", 0.8, "r"),
-    ("Rep", 0.8, "r"),
-    ("Avg/day", 1.1, "r"),
-    ("Billable", 1.1, "r"),
-    ("Non-bill", 1.1, "r"),
+    #
+    # No Department column: it repeated the department band's own text on every
+    # single row and spent ~17% of the page width doing it, which is what left the
+    # remaining columns too narrow and clipping. Column order follows the workbook
+    # so the two read the same way -- Total (H), Regular Days (I), Absent (J),
+    # Days Reported (K), Expected Hours (L), Average (M), then the billable split
+    # (U, V).
+    ("Member", 3.0, "l"),
+    ("Total", 1.15, "r"),
+    ("Reg", 0.85, "r"),
+    ("Abs", 0.85, "r"),
+    ("Rep", 0.85, "r"),
+    ("Expected", 1.2, "r"),
+    ("Avg/day", 1.15, "r"),
+    ("Billable", 1.2, "r"),
+    ("Non-bill", 1.2, "r"),
+)
+
+# Appendix A groups the flagged items that mean hours are missing or uncounted,
+# under headings a reader can act on. Anything not listed here is a note rather
+# than a number at risk and lives on the workbook's Validation sheet instead --
+# the raw deviation dump printed inline was what made the PDF look like a bug
+# report stapled to a management summary.
+HOURS_AT_RISK: tuple[tuple[str, str], ...] = (
+    ("excluded_member_logged_hours",
+     "On the roster but excluded, and logged hours anyway"),
+    ("unknown_ledger_user", "Logged hours but is not on the roster"),
+    ("unknown_leave_user", "Has leave recorded but is not on the roster"),
+    ("missing_duration", "Entries saved with no hours"),
+    ("bad_duration", "Entries whose hours could not be read"),
+    ("sunday_hours", "Logged on a Sunday, outside the Mon-Sat columns"),
+    ("calendar_entry_ignored", "A holiday that was not counted for its location"),
+)
+
+GLOSSARY: tuple[tuple[str, str], ...] = (
+    ("Reg - Regular Days",
+     "The working-day baseline for the week, normally 4.86, reduced by any public "
+     "holiday that applies to the member's location."),
+    ("Abs - Absent days",
+     "Days lost to recorded leave. A half day counts as 0.5."),
+    ("Rep - Days Reported",
+     "Regular Days minus Absent, floored at zero. This is the divisor for the "
+     "average, so nobody is measured against days they were away."),
+    ("Expected",
+     "Days Reported multiplied by the standard working day, so approved leave and "
+     "holidays lower the expectation rather than making someone look short."),
+    ("Avg/day",
+     "Total hours divided by Days Reported. Shown as N/A when there were no "
+     "reportable days at all."),
+    ("The red rows",
+     "An average below the configured threshold. It is a prompt to look, not a "
+     "conclusion: hours entered after this report ran do not appear in it."),
+    ("Billable / Non-bill",
+     "Split from each entry's BILLABLE flag. The DONOT_BILL column is empty on "
+     "every row the portal returns and is deliberately unused."),
 )
 
 
@@ -145,7 +191,7 @@ def _paint(painter, writer, report: WeeklyReport) -> None:
     y = _paint_header(painter, report, width, y)
     y = _paint_summary(painter, report, width, y)
     y = _paint_members(painter, writer, report, width, y)
-    _paint_deviations(painter, writer, report, width, y)
+    _paint_appendix(painter, writer, report, width, y)
 
 
 def _paint_header(painter, report: WeeklyReport, width: int, y: int) -> int:
@@ -227,15 +273,66 @@ def _column_widths(width: int) -> list[int]:
     return [int(width * weight / total_weight) for _, weight, _ in MEMBER_COLUMNS]
 
 
+def _fit(painter, text: str, box_width: int) -> str:
+    """Elide text that will not fit, rather than letting Qt clip it.
+
+    drawText() clips to its rectangle, which cuts a name off mid-character and
+    reads as a broken report -- the "columns are cut off" complaint. An ellipsis
+    says "there is more here", which is the truth.
+    """
+    from PySide6.QtCore import Qt
+
+    metrics = painter.fontMetrics()
+    if metrics.horizontalAdvance(text) <= box_width:
+        return text
+    return metrics.elidedText(text, Qt.TextElideMode.ElideRight, box_width)
+
+
+def _expected_hours(member, standard_hours: float) -> float:
+    """Hours the member was expected to log: the workbook's column L, exactly.
+
+    The workbook computes K = MAX(Regular Days - Absent, 0) and L = K x standard
+    hours, so leave and holidays reduce the expectation rather than making someone
+    look short for being legitimately away. `days_reported` is that same K.
+    """
+    return member.days_reported * standard_hours
+
+
+def _draw_row(painter, values, widths, y: int, row_h: int) -> None:
+    from PySide6.QtCore import QRect, Qt
+
+    left = 0
+    for value, (_, _, align), col_w in zip(values, MEMBER_COLUMNS, widths):
+        flag = (Qt.AlignmentFlag.AlignRight if align == "r"
+                else Qt.AlignmentFlag.AlignLeft)
+        box = col_w - 12
+        painter.drawText(QRect(left + 6, y, box, row_h),
+                         int(flag | Qt.AlignmentFlag.AlignVCenter),
+                         _fit(painter, str(value), box))
+        left += col_w
+
+
 def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) -> int:
+    """The weekly grid, with each department's totals ABOVE its members.
+
+    The department band carries the totals because that is what it is for: reading
+    down the page you meet the department's figures first, then the people who make
+    them up. The old layout put a subtotal underneath, so the number arrived after
+    the rows it summarised.
+
+    There is no Department column any more. It repeated the band's own text on every
+    row and cost ~17% of the page width, which is what forced the remaining columns
+    to clip.
+    """
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont
 
     page_bottom = writer.pageLayout().paintRectPixels(RESOLUTION).height()
     widths = _column_widths(width)
     row_h = 26
-    threshold = (report.settings_used.red_threshold
-                 if report.settings_used is not None else 7.0)
+    settings = report.settings_used
+    threshold = settings.red_threshold if settings is not None else 7.0
+    standard_hours = settings.standard_hours if settings is not None else 7.0
 
     def header_row(top: int) -> int:
         painter.setPen(QColor("#ffffff"))
@@ -243,24 +340,43 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
         painter.drawRect(QRect(0, top, width, row_h))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        left = 0
-        for (heading, _, align), col_w in zip(MEMBER_COLUMNS, widths):
-            flag = (Qt.AlignmentFlag.AlignRight if align == "r"
-                    else Qt.AlignmentFlag.AlignLeft)
-            painter.drawText(QRect(left + 6, top, col_w - 12, row_h),
-                             int(flag | Qt.AlignmentFlag.AlignVCenter), heading)
-            left += col_w
+        _draw_row(painter, [h for h, _, _ in MEMBER_COLUMNS], widths, top, row_h)
+        return top + row_h
+
+    def department_band(top: int, dept) -> int:
+        painter.setPen(QColor("#00000000"))
+        painter.setBrush(QColor(f"#{brand.BRAND[2:]}"))
+        painter.drawRect(QRect(0, top, width, row_h))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        painter.setPen(QColor("#ffffff"))
+        per_head = dept.per_head_average
+        expected = sum(_expected_hours(m, standard_hours) for m in dept.members)
+        _draw_row(painter, (
+            f"{dept.name}  ({dept.team_count})",
+            f"{dept.grand_total:,.2f}", "", "", "",
+            f"{expected:,.2f}",
+            NA if per_head is None else f"{per_head:.2f}",
+            f"{dept.billable_hours:,.2f}", f"{dept.nonbillable_hours:,.2f}",
+        ), widths, top, row_h)
         return top + row_h
 
     y = header_row(y)
-    painter.setFont(QFont("Segoe UI", 9))
 
     for dept in report.departments:
+        # A band needs at least one of its members with it: a department heading
+        # alone at the foot of a page reads as an empty department.
+        if y + row_h * 2 > page_bottom - 40:
+            writer.newPage()
+            y = header_row(0)
+        y = department_band(y, dept)
+
+        painter.setFont(QFont("Segoe UI", 9))
         for member in dept.members:
             if y + row_h > page_bottom - 40:
                 writer.newPage()
-                y = 0
-                y = header_row(y)
+                y = header_row(0)
+                y = department_band(y, dept)      # a split table stays labelled
                 painter.setFont(QFont("Segoe UI", 9))
 
             average = member.average
@@ -271,86 +387,120 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
                 painter.drawRect(QRect(0, y, width, row_h))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
 
-            values = (
-                member.username, member.department,
-                f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
-                f"{member.absent_days:.2f}", f"{member.days_reported:.2f}",
-                NA if average is None else f"{average:.2f}",
-                f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
-            )
             painter.setPen(QColor(f"#{brand.RED_FG[2:]}") if flagged
                            else QColor("#1a1a1a"))
-            left = 0
-            for value, (_, _, align), col_w in zip(values, MEMBER_COLUMNS, widths):
-                flag = (Qt.AlignmentFlag.AlignRight if align == "r"
-                        else Qt.AlignmentFlag.AlignLeft)
-                painter.drawText(QRect(left + 6, y, col_w - 12, row_h),
-                                 int(flag | Qt.AlignmentFlag.AlignVCenter), value)
-                left += col_w
+            _draw_row(painter, (
+                member.username,
+                f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
+                f"{member.absent_days:.2f}", f"{member.days_reported:.2f}",
+                f"{_expected_hours(member, standard_hours):,.2f}",
+                NA if average is None else f"{average:.2f}",
+                f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
+            ), widths, y, row_h)
             y += row_h
 
-        # Department subtotal
         painter.setPen(QColor("#d8dbe6"))
         painter.drawLine(0, y, width, y)
-        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        painter.setPen(QColor(f"#{brand.BRAND_DEEP[2:]}"))
-        per_head = dept.per_head_average
-        values = (f"{dept.name} ({dept.team_count})", "",
-                  f"{dept.grand_total:,.2f}", "", "", "",
-                  NA if per_head is None else f"{per_head:.2f}",
-                  f"{dept.billable_hours:,.2f}", f"{dept.nonbillable_hours:,.2f}")
-        left = 0
-        for value, (_, _, align), col_w in zip(values, MEMBER_COLUMNS, widths):
-            flag = (Qt.AlignmentFlag.AlignRight if align == "r"
-                    else Qt.AlignmentFlag.AlignLeft)
-            painter.drawText(QRect(left + 6, y, col_w - 12, row_h),
-                             int(flag | Qt.AlignmentFlag.AlignVCenter), value)
-            left += col_w
-        y += row_h + 10
-        painter.setFont(QFont("Segoe UI", 9))
+        y += 10
     return y
 
 
-def _paint_deviations(painter, writer, report: WeeklyReport, width: int, y: int) -> None:
-    """Every deviation, never a truncated subset.
+def _paint_paragraph(painter, text: str, x: int, y: int, width: int,
+                     row_gap: int = 4) -> int:
+    """Draw wrapped text and return the y below it.
 
-    The live runs produced 94-111 of these, including people whose hours were
-    silently excluded from every department total. A PDF that quietly showed the
-    first ten would let a wrong report be emailed to a manager.
+    Wrapped, not elided: an appendix exists to be read in full, and a truncated
+    explanation of why somebody's hours are missing is worse than none.
+    """
+    from PySide6.QtCore import QRect, Qt
+
+    flags = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+                | Qt.TextFlag.TextWordWrap)
+    needed = painter.boundingRect(QRect(x, y, width - x, 10_000), flags, text)
+    painter.drawText(QRect(x, y, width - x, needed.height()), flags, text)
+    return y + needed.height() + row_gap
+
+
+def _paint_appendix(painter, writer, report: WeeklyReport, width: int, y: int) -> None:
+    """Appendix A (hours at risk) and Appendix B (how to read the report).
+
+    The deviation list itself is deliberately NOT reproduced. Printed inline after
+    the grid it read as a bug report stapled to a management summary; grouped under
+    headings that say what each item costs, the same information is something the
+    reader can act on. The complete unfiltered list stays on the workbook's
+    Validation sheet, and this page says so.
     """
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont
 
-    if not report.deviations:
-        return
-
     page_bottom = writer.pageLayout().paintRectPixels(RESOLUTION).height()
-    row_h = 20
+
+    def break_if_needed(top: int, needed: int) -> int:
+        if top + needed > page_bottom:
+            writer.newPage()
+            return 0
+        return top
+
+    def section_title(top: int, text: str) -> int:
+        top = break_if_needed(top, 70)
+        painter.setPen(QColor(f"#{brand.BRAND_DEEP[2:]}"))
+        painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        # 38, not 30: at 13pt bold a 30px box clips the descenders, so "Appendix"
+        # and "report" rendered with their tails sliced off.
+        painter.drawText(QRect(0, top, width, 38),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+                         text)
+        return top + 46
 
     writer.newPage()
-    y = 0
-    painter.setPen(QColor(f"#{brand.BRAND_DEEP[2:]}"))
-    painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
-    painter.drawText(QRect(0, y, width, 30),
-                     int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                     f"Deviations ({len(report.deviations)})")
-    y += 38
+    y = section_title(0, "Appendix A - Hours at risk")
 
-    painter.setFont(QFont("Segoe UI", 8))
+    by_kind: dict[str, list] = {}
     for deviation in report.deviations:
-        if y + row_h > page_bottom:
-            writer.newPage()
-            y = 0
-        painter.setPen(QColor("#8a6a4a"))
-        painter.drawText(QRect(0, y, int(width * 0.20), row_h),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         deviation.kind)
+        by_kind.setdefault(deviation.kind, []).append(deviation)
+
+    painter.setFont(QFont("Segoe UI", 9))
+    painter.setPen(QColor("#5a6070"))
+    y = _paint_paragraph(
+        painter,
+        "Each item below means hours are missing from this report, uncounted, or "
+        "counted somewhere you might not expect. The complete list of everything "
+        "flagged, including notes that do not affect any hours, is on the "
+        "workbook's Validation sheet.", 0, y, width)
+    y += 8
+
+    listed = 0
+    for kind, heading in HOURS_AT_RISK:
+        items = by_kind.get(kind)
+        if not items:
+            continue
+        listed += len(items)
+        y = break_if_needed(y, 80)
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         painter.setPen(QColor("#1a1a1a"))
-        painter.drawText(QRect(int(width * 0.20), y, int(width * 0.22), row_h),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         deviation.subject)
+        y = _paint_paragraph(painter, f"{heading}  ({len(items)})", 0, y, width, 3)
+        painter.setFont(QFont("Segoe UI", 9))
         painter.setPen(QColor("#5a6070"))
-        painter.drawText(QRect(int(width * 0.42), y, int(width * 0.58), row_h),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         deviation.detail)
-        y += row_h
+        for item in items:
+            y = break_if_needed(y, 46)
+            y = _paint_paragraph(painter, f"{item.subject} - {item.detail}",
+                                 24, y, width, 3)
+        y += 12
+
+    if listed == 0:
+        painter.setFont(QFont("Segoe UI", 10))
+        painter.setPen(QColor("#1a1a1a"))
+        y = _paint_paragraph(
+            painter,
+            "Nothing flagged this week: every logged hour belongs to a member on "
+            "the roster, and no entry was saved without its hours.", 0, y, width)
+
+    y = section_title(y + 24, "Appendix B - How to read this report")
+    for term, meaning in GLOSSARY:
+        y = break_if_needed(y, 70)
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        painter.setPen(QColor("#1a1a1a"))
+        y = _paint_paragraph(painter, term, 0, y, width, 3)
+        painter.setFont(QFont("Segoe UI", 9))
+        painter.setPen(QColor("#5a6070"))
+        y = _paint_paragraph(painter, meaning, 24, y, width, 10)

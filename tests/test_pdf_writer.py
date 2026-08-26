@@ -147,3 +147,127 @@ def test_the_pdf_embeds_real_fonts_on_the_default_platform(tmp_path):
         f"the PDF embedded no fonts: {result.stdout!r}"
     assert "embedded=0" not in result.stdout, \
         f"no font files embedded: {result.stdout!r}"
+
+
+# --- the reworked grid and the appendix ------------------------------------
+
+def test_the_grid_has_an_expected_hours_column_and_no_department_column():
+    """Department moved to a band above its members, which is what freed the width
+    that was clipping the other columns."""
+    from wtr.report.pdf_writer import MEMBER_COLUMNS
+
+    headings = [h for h, _, _ in MEMBER_COLUMNS]
+    assert "Expected" in headings
+    assert "Department" not in headings
+    assert headings[0] == "Member"
+
+
+def test_expected_hours_mirrors_the_workbooks_column_l():
+    """The workbook computes K = MAX(Reg - Abs, 0) and L = K x standard hours.
+    days_reported IS that K, so leave lowers the expectation instead of making
+    someone look short for being legitimately away."""
+    from wtr.report.pdf_writer import _expected_hours
+
+    class M:
+        days_reported = 4.86
+    assert _expected_hours(M(), 7.0) == pytest.approx(34.02)
+
+    class Away:
+        days_reported = 0.0
+    assert _expected_hours(Away(), 7.0) == 0.0
+
+
+def test_the_member_column_is_the_widest(tmp_path):
+    """It holds the longest values, and starving it is what produced names cut off
+    mid-character."""
+    from wtr.report.pdf_writer import MEMBER_COLUMNS
+
+    weights = {h: w for h, w, _ in MEMBER_COLUMNS}
+    assert weights["Member"] == max(weights.values())
+
+
+
+
+# --- the reworked grid and the appendix, read on the real platform ---------
+
+_LAYOUT_PROBE = """
+import sys, os
+sys.path.insert(0, r"{root}")
+sys.path.insert(0, r"{tests}")
+from PySide6.QtGui import QGuiApplication
+app = QGuiApplication([])
+from PySide6.QtPdf import QPdfDocument
+from wtr.core.model import Deviation
+from wtr.report.pdf_writer import write_pdf
+from test_excel_writer import sample_report
+
+def pages(report, name):
+    out = os.path.join(r"{out}", name)
+    write_pdf(report, out)
+    doc = QPdfDocument()
+    doc.load(out)
+    return [doc.getAllText(i).text() for i in range(doc.pageCount())]
+
+flagged = sample_report()
+flagged.deviations.append(Deviation(
+    "excluded_member_logged_hours", "M.Remy",
+    "is on the roster with included=False but logged 26.90 hour(s)"))
+flagged.deviations.append(Deviation("sunday_hours", "2026-01-25", "3.00 hours"))
+flagged.deviations.append(Deviation("roster_note", "somebody", "renamed in the portal"))
+p = pages(flagged, "flagged.pdf")
+whole = chr(10).join(p)
+grid = chr(10).join(p[:-2]) if len(p) > 2 else p[0]
+
+print("PAGES=%d" % len(p))
+print("BAND_BEFORE_MEMBER=%s" % (whole.find("Business Services") < whole.find("oakes")))
+print("KIND_IN_GRID=%s" % ("sunday_hours" in grid))
+print("APPENDIX_A=%s" % ("Hours at risk" in whole))
+print("APPENDIX_B=%s" % ("How to read this report" in whole))
+print("EXCLUDED_HEADING=%s" % ("On the roster but excluded" in whole))
+print("EXCLUDED_HOURS=%s" % ("26.90" in whole))
+print("NOTE_OMITTED=%s" % ("renamed in the portal" not in whole))
+print("POINTS_AT_WORKBOOK=%s" % ("Validation sheet" in whole))
+print("EXPECTED_HEADING=%s" % ("Expected" in whole))
+print("NO_DEPARTMENT_HEADING=%s" % ("Department" not in grid))
+
+clean = sample_report()
+clean.deviations.clear()
+print("CLEAN_MESSAGE=%s" % ("Nothing flagged this week" in chr(10).join(pages(clean, "clean.pdf"))))
+"""
+
+
+def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
+    """One subprocess, every layout claim, checked against the PDF's real text.
+
+    In-process this cannot work: the session forces QT_QPA_PLATFORM=offscreen and Qt
+    embeds no fonts under it, so `getAllText` returns nothing at all -- the same trap
+    the font test above exists for. Asserting on extracted text without unsetting the
+    platform would pass while the PDF said nothing.
+    """
+    root = str(Path(__file__).parent.parent)
+    code = _LAYOUT_PROBE.format(root=root, tests=str(Path(__file__).parent),
+                                out=str(tmp_path))
+    env = {k: v for k, v in __import__("os").environ.items()
+           if k != "QT_QPA_PLATFORM"}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                            text=True, env=env, timeout=300)
+    assert result.returncode == 0, result.stderr[-1500:]
+    facts = dict(line.split("=", 1) for line in result.stdout.strip().splitlines()
+                 if "=" in line)
+
+    assert facts["BAND_BEFORE_MEMBER"] == "True", \
+        "the department band must come BEFORE its members, not after"
+    assert facts["KIND_IN_GRID"] == "False", \
+        "a raw deviation kind is printed in the grid again"
+    assert facts["APPENDIX_A"] == "True" and facts["APPENDIX_B"] == "True"
+    assert facts["EXCLUDED_HEADING"] == "True"
+    assert facts["EXCLUDED_HOURS"] == "True", "the hours at risk must be stated"
+    assert facts["NOTE_OMITTED"] == "True", \
+        "a note that costs no hours does not belong in Appendix A"
+    assert facts["POINTS_AT_WORKBOOK"] == "True", \
+        "the reader must be told where the full list lives"
+    assert facts["EXPECTED_HEADING"] == "True"
+    assert facts["NO_DEPARTMENT_HEADING"] == "True", \
+        "the Department column is back, and it is what clipped the others"
+    assert facts["CLEAN_MESSAGE"] == "True", \
+        "a clean week should say so, not show an empty heading"
