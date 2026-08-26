@@ -27,7 +27,8 @@ COLUMNS: tuple[tuple[str, int], ...] = (
 # Plain-English headings for each signal, so the sheet does not require the reader
 # to know the internal kind strings.
 SIGNAL_NAMES = {
-    "client_owned_ticket": "Ticket belongs to a client",
+    "client_owned_ticket": "Large entry on a client's ticket",
+    "internal_over_client": "Internal work outweighed client work",
     "single_ticket_concentration": "Most of the week on one ticket",
     "closed_ticket": "Ticket is closed",
     "stale_ticket": "Ticket long untouched",

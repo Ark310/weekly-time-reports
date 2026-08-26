@@ -35,6 +35,10 @@ SEED_DEPARTMENTS: dict[str, str] = {
     "dallas.brooks": "Deployment", "hayden": "Deployment", "m.chen01": "Deployment",
     "m.joss": "Deployment", "m.peyton": "Deployment",
     "skyler": "Deployment",
+    # Confirmed by Abdul on 2026-08-26. He logged 18-43 h in every reported window
+    # while unrostered, so every one of those hours counted nowhere -- not in
+    # Deployment, not in the Grand Total, not in the company figure.
+    "eden.jamie": "Deployment",
     # Development
     "a.kendall": "Development", "aellis": "Development", "alex": "Development",
     "brennan.morgan": "Development", "hollis.yvonne": "Development",

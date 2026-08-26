@@ -221,23 +221,28 @@ grid = chr(10).join(p[:-2]) if len(p) > 2 else p[0]
 print("PAGES=%d" % len(p))
 print("BAND_BEFORE_MEMBER=%s" % (whole.find("Business Services") < whole.find("oakes")))
 print("KIND_IN_GRID=%s" % ("sunday_hours" in grid))
-print("APPENDIX_A=%s" % ("Hours at risk" in whole))
-print("APPENDIX_B=%s" % ("How to read this report" in whole))
-print("EXCLUDED_HEADING=%s" % ("On the roster but excluded" in whole))
-print("EXCLUDED_HOURS=%s" % ("26.90" in whole))
+print("HOURS_AT_RISK_GONE=%s" % ("Hours at risk" not in whole))
+print("GLOSSARY_IS_APPENDIX_A=%s" % ("Appendix A - How to read this report" in whole))
+print("EXCLUDED_HEADING_GONE=%s" % ("On the roster but excluded" not in whole))
+print("FLAG_DETAIL_GONE=%s" % ("26.90" not in whole))
 print("NOTE_OMITTED=%s" % ("renamed in the portal" not in whole))
-print("POINTS_AT_WORKBOOK=%s" % ("Validation sheet" in whole))
+print("NO_APPENDIX_B=%s" % ("Appendix B" not in whole))
 print("EXPECTED_HEADING=%s" % ("Expected" in whole))
 print("NO_DEPARTMENT_HEADING=%s" % ("Department" not in grid))
 
 clean = sample_report()
 clean.deviations.clear()
-print("CLEAN_MESSAGE=%s" % ("Nothing flagged this week" in chr(10).join(pages(clean, "clean.pdf"))))
+print("CLEAN_HAS_GLOSSARY=%s" % ("How to read this report" in chr(10).join(pages(clean, "clean.pdf"))))
 """
 
 
 def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
     """One subprocess, every layout claim, checked against the PDF's real text.
+
+    Appendix A (hours at risk) was REMOVED as noise -- it repeated what the
+    workbook's Validation and Billable Review sheets carry in a sortable form while
+    making a management summary read like a bug report. So the assertions below are
+    deliberately negative: its return would be the regression.
 
     In-process this cannot work: the session forces QT_QPA_PLATFORM=offscreen and Qt
     embeds no fonts under it, so `getAllText` returns nothing at all -- the same trap
@@ -259,15 +264,17 @@ def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
         "the department band must come BEFORE its members, not after"
     assert facts["KIND_IN_GRID"] == "False", \
         "a raw deviation kind is printed in the grid again"
-    assert facts["APPENDIX_A"] == "True" and facts["APPENDIX_B"] == "True"
-    assert facts["EXCLUDED_HEADING"] == "True"
-    assert facts["EXCLUDED_HOURS"] == "True", "the hours at risk must be stated"
-    assert facts["NOTE_OMITTED"] == "True", \
-        "a note that costs no hours does not belong in Appendix A"
-    assert facts["POINTS_AT_WORKBOOK"] == "True", \
-        "the reader must be told where the full list lives"
+    assert facts["HOURS_AT_RISK_GONE"] == "True", \
+        "the hours-at-risk list is back; it was removed as noise"
+    assert facts["EXCLUDED_HEADING_GONE"] == "True"
+    assert facts["FLAG_DETAIL_GONE"] == "True", \
+        "per-item flag detail belongs in the workbook, not the PDF"
+    assert facts["GLOSSARY_IS_APPENDIX_A"] == "True", \
+        "the glossary is the only appendix now, so it is A"
+    assert facts["NO_APPENDIX_B"] == "True", \
+        "nothing should still be labelled Appendix B"
     assert facts["EXPECTED_HEADING"] == "True"
     assert facts["NO_DEPARTMENT_HEADING"] == "True", \
         "the Department column is back, and it is what clipped the others"
-    assert facts["CLEAN_MESSAGE"] == "True", \
-        "a clean week should say so, not show an empty heading"
+    assert facts["CLEAN_HAS_GLOSSARY"] == "True", \
+        "the glossary is unconditional -- it explains the grid, not the flags"

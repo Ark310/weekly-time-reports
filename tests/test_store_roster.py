@@ -16,9 +16,11 @@ def test_the_seed_carries_the_departments_recon_derived():
     assert SEED_DEPARTMENTS["wynn"] == "Management"
 
 
-def test_the_seed_has_exactly_the_56_recon_derived_mappings_with_no_duplicates():
-    """56 usernames, zero conflicts, per the Jan 25-31 / Feb 1-7 recon cross-check."""
-    assert len(SEED_DEPARTMENTS) == 56
+def test_the_seed_has_exactly_the_57_known_mappings_with_no_duplicates():
+    """56 from the Jan 25-31 / Feb 1-7 recon cross-check, plus eden.jamie, added
+    on 2026-08-26 after he was found logging 18-43 h in every reported window while
+    unrostered -- so every one of those hours counted nowhere."""
+    assert len(SEED_DEPARTMENTS) == 57
 
 
 def test_the_seed_excludes_the_people_every_published_sheet_omits():
@@ -32,8 +34,8 @@ def test_the_seed_excludes_the_people_every_published_sheet_omits():
 
 def test_load_returns_the_seed_when_no_file_exists(tmp_path):
     entries = load_roster(tmp_path / "nope.json")
-    assert len(entries) == 56
-    assert len({e.username for e in entries}) == 56   # no duplicate usernames
+    assert len(entries) == 57
+    assert len({e.username for e in entries}) == 57   # no duplicate usernames
     by_name = {e.username: e for e in entries}
     assert by_name["moretti"].department == "Development"
     assert by_name["wynn"].included is False
@@ -149,7 +151,7 @@ def test_an_unreadable_roster_file_raises_instead_of_reverting_to_the_seed(tmp_p
     the file on the next save.
 
     Months of curation -- departments assigned to joiners, leavers excluded,
-    aliases added for renames -- replaced by the 56-entry seed, unrecoverably,
+    aliases added for renames -- replaced by the 57-entry seed, unrecoverably,
     from one stray comma. Excluded leavers reappeared at 0 hours and hand-set
     departments reverted with no deviation at all.
     """
@@ -164,4 +166,4 @@ def test_an_unreadable_roster_file_raises_instead_of_reverting_to_the_seed(tmp_p
 def test_an_absent_roster_file_still_falls_back_to_the_seed(tmp_path):
     """Absent and corrupt must stay distinct: a first run has no file yet."""
     entries = load_roster(tmp_path / "does-not-exist.json")
-    assert len(entries) == 56
+    assert len(entries) == 57

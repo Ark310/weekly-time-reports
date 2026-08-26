@@ -57,22 +57,6 @@ MEMBER_COLUMNS: tuple[tuple[str, float, str], ...] = (
     ("Non-bill", 1.2, "r"),
 )
 
-# Appendix A groups the flagged items that mean hours are missing or uncounted,
-# under headings a reader can act on. Anything not listed here is a note rather
-# than a number at risk and lives on the workbook's Validation sheet instead --
-# the raw deviation dump printed inline was what made the PDF look like a bug
-# report stapled to a management summary.
-HOURS_AT_RISK: tuple[tuple[str, str], ...] = (
-    ("excluded_member_logged_hours",
-     "On the roster but excluded, and logged hours anyway"),
-    ("unknown_ledger_user", "Logged hours but is not on the roster"),
-    ("unknown_leave_user", "Has leave recorded but is not on the roster"),
-    ("missing_duration", "Entries saved with no hours"),
-    ("bad_duration", "Entries whose hours could not be read"),
-    ("sunday_hours", "Logged on a Sunday, outside the Mon-Sat columns"),
-    ("calendar_entry_ignored", "A holiday that was not counted for its location"),
-)
-
 GLOSSARY: tuple[tuple[str, str], ...] = (
     ("Reg - Regular Days",
      "The working-day baseline for the week, normally 4.86, reduced by any public "
@@ -422,13 +406,13 @@ def _paint_paragraph(painter, text: str, x: int, y: int, width: int,
 
 
 def _paint_appendix(painter, writer, report: WeeklyReport, width: int, y: int) -> None:
-    """Appendix A (hours at risk) and Appendix B (how to read the report).
+    """Appendix A: how to read this report.
 
-    The deviation list itself is deliberately NOT reproduced. Printed inline after
-    the grid it read as a bug report stapled to a management summary; grouped under
-    headings that say what each item costs, the same information is something the
-    reader can act on. The complete unfiltered list stays on the workbook's
-    Validation sheet, and this page says so.
+    There used to be an "Hours at risk" section ahead of this one, listing every
+    flagged item. It was removed as noise: it repeated what the workbook's
+    Validation and Billable Review sheets already carry in a form somebody can sort
+    and filter, while making a management summary read like a bug report. The PDF is
+    the summary; the workbook is where the detail is checked.
     """
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont
@@ -441,61 +425,16 @@ def _paint_appendix(painter, writer, report: WeeklyReport, width: int, y: int) -
             return 0
         return top
 
-    def section_title(top: int, text: str) -> int:
-        top = break_if_needed(top, 70)
-        painter.setPen(QColor(f"#{brand.BRAND_DEEP[2:]}"))
-        painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
-        # 38, not 30: at 13pt bold a 30px box clips the descenders, so "Appendix"
-        # and "report" rendered with their tails sliced off.
-        painter.drawText(QRect(0, top, width, 38),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                         text)
-        return top + 46
-
     writer.newPage()
-    y = section_title(0, "Appendix A - Hours at risk")
+    y = break_if_needed(0, 70)
+    painter.setPen(QColor(f"#{brand.BRAND_DEEP[2:]}"))
+    painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+    # 38, not 30: at 13pt bold a 30px box clips the descenders.
+    painter.drawText(QRect(0, y, width, 38),
+                     int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+                     "Appendix A - How to read this report")
+    y += 46
 
-    by_kind: dict[str, list] = {}
-    for deviation in report.deviations:
-        by_kind.setdefault(deviation.kind, []).append(deviation)
-
-    painter.setFont(QFont("Segoe UI", 9))
-    painter.setPen(QColor("#5a6070"))
-    y = _paint_paragraph(
-        painter,
-        "Each item below means hours are missing from this report, uncounted, or "
-        "counted somewhere you might not expect. The complete list of everything "
-        "flagged, including notes that do not affect any hours, is on the "
-        "workbook's Validation sheet.", 0, y, width)
-    y += 8
-
-    listed = 0
-    for kind, heading in HOURS_AT_RISK:
-        items = by_kind.get(kind)
-        if not items:
-            continue
-        listed += len(items)
-        y = break_if_needed(y, 80)
-        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        painter.setPen(QColor("#1a1a1a"))
-        y = _paint_paragraph(painter, f"{heading}  ({len(items)})", 0, y, width, 3)
-        painter.setFont(QFont("Segoe UI", 9))
-        painter.setPen(QColor("#5a6070"))
-        for item in items:
-            y = break_if_needed(y, 46)
-            y = _paint_paragraph(painter, f"{item.subject} - {item.detail}",
-                                 24, y, width, 3)
-        y += 12
-
-    if listed == 0:
-        painter.setFont(QFont("Segoe UI", 10))
-        painter.setPen(QColor("#1a1a1a"))
-        y = _paint_paragraph(
-            painter,
-            "Nothing flagged this week: every logged hour belongs to a member on "
-            "the roster, and no entry was saved without its hours.", 0, y, width)
-
-    y = section_title(y + 24, "Appendix B - How to read this report")
     for term, meaning in GLOSSARY:
         y = break_if_needed(y, 70)
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))

@@ -663,3 +663,73 @@ entries against #51983, **last updated 385 days ago**.
 A "Billable review" tab in the app (with a pop-out, like the other tables) and a
 "Billable Review" sheet in the workbook, filterable and frozen. **Deliberately not
 in the PDF** — agreed, to keep that a clean management summary.
+
+
+---
+
+# v0.0.9 — the billable review, narrowed by its own false positives (2026-08-26)
+
+The first version produced 349 flags. Reviewing what they actually were changed four
+rules, and the reasoning is worth keeping.
+
+## Every client-owned flag was a false positive
+
+All six, in one week, were **0.43 to 1.67 hours** of ordinary practice sitting beside
+correctly billed client entries on the same ticket:
+
+| ticket | org | the flagged entry |
+|---|---|---|
+| 78343 | Fabrikam | moretti 1.67 h, "addressing knowledge gap to dallas" |
+| 77644 | Fabrikam | m.chen01 1.25 h, "View changes and Translation changes" |
+| 78045 | Proseware | m.chen01 1.42 h, "Web config updates" |
+| 55549 | Wide World Importers | calloway.dallas 1.65 h, "read different scenarios..." |
+| 78202 | Adventure Works | m.uma 0.50 h, "Replicating Scenario and review issue sheet" |
+| 78422 | Lucerne Publishing | skyler 0.43 h, "Scoping Requirements" |
+
+Knowledge transfer, internal scoping, config work, reading documentation. The signal
+could not tell that from miscoded billable work, so it now requires a single entry
+over **3 hours**. On that week it then fires **zero** times — correctly.
+
+Worth noting alongside: on #78202 nearly every entry is `BILLABLE='NO'` even with
+`Client='Adventure Works'`, so non-billable is normal for UAT and release work. Non-billable
+does not imply a missed opportunity.
+
+## A closed ticket is only suspicious after it closed
+
+Hours logged while a ticket was open, which closed later, are ordinary. The report
+has no `closed on` column, so `last updated on` is the cutoff — it errs toward FEWER
+flags, since a later administrative edit moves the cutoff forward. Measured on that
+week: **25 entries (37.04 h) logged before the last update, 156 (214.90 h) after**.
+Only the 156 are flagged now, down from 181.
+
+## An aggregate of small entries is invisible to a per-entry rule
+
+moretti was reported as flagged for "a 7-hour single entry". His largest single
+internal entry that week was **1.67 h**; what existed was **8.09 h across six entries
+on ticket #71738**. So the unit for that pattern is the PERSON: flagged when their
+internal hours exceed their client hours, with their internal tickets as the
+evidence. moretti's week was 9.76 h internal against 32.58 h client, so he is
+correctly silent — he now has **zero** flags. The per-entry 2.5 h rule stays
+alongside it.
+
+Like concentration, this only fires when some of the internal time went **unbilled**:
+a week spent on internal tickets and billed for is not a missed opportunity.
+
+## Result
+
+352 flags, 244.4 distinct hours, led by the person-level view — m.duarte 33.50 h on
+#47845, B.Bailey 30.25 h on #42310. All six reported false positives gone, moretti
+clear.
+
+## Also in this version
+
+* **eden.jamie joined the roster in Deployment**, seeded and added to the live file.
+  He had been logging 18-43 h in every reported window while unrostered, so every one
+  of those hours counted nowhere — not in Deployment, not in the Grand Total, not in
+  the company figure.
+* **The PDF's "Hours at risk" appendix is gone** and the glossary is now Appendix A.
+  It repeated what the Validation and Billable Review sheets carry in sortable form
+  while making a management summary read like a bug report.
+* Confirmed, not changed: **the flags were already scoped to the reported week only**.
+  `review()` filters on `report.window` before anything else. What spanned four weeks
+  was the removed appendix's deviation list, with its `[07-27 to 08-01]` prefixes.

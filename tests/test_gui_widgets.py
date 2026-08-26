@@ -1558,7 +1558,7 @@ def test_the_billable_pane_names_the_signals_in_plain_english(qapp):
 
     pane = BillableReviewPane()
     pane.show_flags(_billable_flags())
-    assert "Ticket belongs to a client" in pane.summary_text()
+    assert "Large entry on a client's ticket" in pane.summary_text()
     assert "client_owned_ticket" not in pane.summary_text()
 
 

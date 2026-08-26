@@ -6,14 +6,25 @@ The case for this module, measured on a real week (2026-08-17..22) against a
 * "Contoso" is by far the largest client in the ledger -- 25,195 hours YTD at
   **20.0% billable**, where every real client runs 37-79%.
 * In that one week, 562.4 of 636.5 Contoso hours were non-billable.
-* Of those, **251.9 hours sat on tickets whose status is Closed**, 168.4 hours on
-  tickets not updated in over 90 days, and 6.9 hours on tickets that belong to a
-  **paying client organisation** rather than to Contoso.
 
-None of that proves anyone did anything wrong: internal work is real, and a closed
-ticket can legitimately receive a late correction. Every flag here is a prompt to
-look, never a conclusion -- which is why each one carries the hours and the ticket
-so it can be checked in a few seconds.
+The rules below were **narrowed after reviewing what they actually flagged**, which
+is the part worth remembering. The first version produced 349 flags, and six of them
+-- every single client-owned flag -- were false positives: 0.43 to 1.67 hours of
+knowledge transfer, internal scoping, config work and reading documentation, each
+sitting beside correctly billed client entries on the same ticket. That is ordinary
+practice, not a missed opportunity, and a signal that is always wrong teaches people
+to ignore the whole list. Likewise, 25 entries (37.04 h) had been flagged for sitting
+on a closed ticket when the time was logged while it was still open.
+
+So: a client-owned ticket needs a single entry over 3 h; a closed ticket only counts
+when the time was logged AFTER its last update; and a person whose week went more to
+internal work than to clients is flagged as a person, with their tickets as the
+evidence -- because an aggregate of six small entries is invisible to any per-entry
+rule, which is exactly how one was misread as a single 7-hour entry.
+
+None of this proves anyone did anything wrong. Every flag is a prompt to look, never
+a conclusion, which is why each carries the hours and the ticket so it can be settled
+in seconds.
 
 Pure by design: no I/O, no Qt, stdlib only, so `tests/test_core_purity.py` keeps it
 that way. It takes raw export dicts because the ticket id, client and BILLABLE flag
@@ -36,6 +47,14 @@ LARGE_ENTRY_HOURS = 2.5         # a single entry above this is worth a look
 CONCENTRATION_SHARE = 0.5       # of the person's TOTAL hours, on one internal ticket
 STALE_DAYS = 90                 # no ticket activity for this long
 
+# A small internal entry on a client's ticket is ordinary working practice, not a
+# missed opportunity. Reviewed on real data, all six client-owned flags in one week
+# were 0.43-1.67h of exactly that: knowledge transfer ("addressing knowledge gap to
+# dallas"), internal scoping, config work, reading documentation -- each sitting
+# beside correctly billed client entries on the same ticket. Six flags, six false
+# positives. Only a substantial single entry is worth surfacing.
+CLIENT_OWNED_MIN_HOURS = 3.0
+
 CLOSED_STATUSES = frozenset({"closed"})
 
 
@@ -49,6 +68,11 @@ class TicketFacts:
     status_group: str = ""
     days_since_reported: int | None = None
     days_since_update: int | None = None
+    # The report carries no "closed on" column. `last updated on` is the nearest
+    # thing, and it is what decides whether time was logged after closure. It errs
+    # toward FEWER flags: a later administrative edit moves the cutoff forward, so
+    # some genuinely-after time reads as before rather than the other way round.
+    last_updated: date | None = None
 
     @property
     def is_closed(self) -> bool:
@@ -88,6 +112,7 @@ def ticket_facts(records: Iterable[Mapping[str, object]]) -> dict[str, TicketFac
             status_group=str(record.get("status group") or "").strip(),
             days_since_reported=_as_int(record.get("days since reported")),
             days_since_update=_as_int(record.get("days since update")),
+            last_updated=_as_date(record.get("last updated on")),
         )
     return out
 
@@ -101,6 +126,7 @@ def review(
     large_entry_hours: float = LARGE_ENTRY_HOURS,
     concentration_share: float = CONCENTRATION_SHARE,
     stale_days: int = STALE_DAYS,
+    client_owned_min_hours: float = CLIENT_OWNED_MIN_HOURS,
 ) -> list[Flag]:
     """Flag internal, non-billable hours that may be unbilled client work.
 
@@ -131,6 +157,9 @@ def review(
         total_hours[user] += _hours(record)
 
     internal = [(u, r) for u, r in in_window if _is_internal_client(r)]
+    internal_hours: dict[str, float] = defaultdict(float)
+    for user, record in internal:
+        internal_hours[user] += _hours(record)
     per_user_ticket: dict[tuple[str, str], float] = defaultdict(float)
     per_user_ticket_unbilled: dict[tuple[str, str], float] = defaultdict(float)
 
@@ -142,6 +171,7 @@ def review(
         if _is_billable(record):
             continue
         per_user_ticket_unbilled[(user, ticket)] += hours
+        day = _as_date(record.get("TASK_DATE"))
 
         facts = tickets.get(ticket)
         if hours > large_entry_hours:
@@ -149,24 +179,59 @@ def review(
                 "large_entry", user, ticket, hours,
                 f"a single non-billable entry of {hours:.2f} h on an internal "
                 f"ticket ({_describe(record)})"))
-        if facts is not None and facts.is_closed:
+        # Only time logged AFTER the ticket was closed. Hours entered while it was
+        # still open are ordinary work that happened to be closed afterwards, and
+        # flagging them buried the real cases: on one measured week that rule alone
+        # separated 25 legitimate entries (37.04 h) from 156 (214.90 h) that landed
+        # after the ticket's last update.
+        if (facts is not None and facts.is_closed and day is not None
+                and facts.last_updated is not None and day > facts.last_updated):
             flags.append(Flag(
                 "closed_ticket", user, ticket, hours,
-                f"{hours:.2f} h logged non-billable against a ticket whose status "
-                f"is {facts.status!r}"))
+                f"{hours:.2f} h logged on {day} against a ticket marked "
+                f"{facts.status!r}, whose last update was "
+                f"{facts.last_updated}"))
         if (facts is not None and facts.days_since_update is not None
                 and facts.days_since_update > stale_days):
             flags.append(Flag(
                 "stale_ticket", user, ticket, hours,
                 f"{hours:.2f} h logged non-billable against a ticket last updated "
                 f"{facts.days_since_update} days ago"))
-        if facts is not None and facts.organization and not facts.is_internal:
-            # The strongest signal available: the ticket belongs to a paying client,
-            # yet the time was booked to internal work and marked non-billable.
+        if (facts is not None and facts.organization and not facts.is_internal
+                and hours > client_owned_min_hours):
             flags.append(Flag(
                 "client_owned_ticket", user, ticket, hours,
-                f"{hours:.2f} h booked to internal work, but this ticket belongs "
-                f"to {facts.organization}"))
+                f"a single {hours:.2f} h entry booked to internal work, on a "
+                f"ticket belonging to {facts.organization}"))
+
+    # Whose week went more to internal work than to clients. The unit here is the
+    # PERSON, with their internal tickets as the evidence -- which is what an
+    # aggregate of small entries actually looks like. Measured: moretti logged
+    # 8.09 h across six entries on one internal ticket, which no per-entry rule
+    # could see, while his week was still 32.58 h client against 9.76 h internal --
+    # so he is correctly NOT flagged here.
+    for user, internal_total in sorted(internal_hours.items()):
+        client_total = total_hours.get(user, 0.0) - internal_total
+        if internal_total <= client_total:
+            continue
+        # Only when some of that internal time went unbilled. A week spent on
+        # internal tickets and billed for is not a missed opportunity, and flagging
+        # it is the same noise the concentration rule already refuses to make.
+        unbilled_total = sum(h for (u, _t), h in per_user_ticket_unbilled.items()
+                             if u == user)
+        if unbilled_total <= 0:
+            continue
+        for ticket, hours in sorted(
+                ((t, h) for (u, t), h in per_user_ticket.items() if u == user),
+                key=lambda item: -item[1]):
+            unbilled = per_user_ticket_unbilled.get((user, ticket), 0.0)
+            if unbilled <= 0:
+                continue        # this ticket was billed; it is not the evidence
+            flags.append(Flag(
+                "internal_over_client", user, ticket, hours,
+                f"this person's week went {internal_total:.2f} h internal against "
+                f"{client_total:.2f} h client work; {hours:.2f} h of it on this "
+                f"ticket, {unbilled:.2f} h of that non-billable"))
 
     for (user, ticket), hours in per_user_ticket.items():
         total = total_hours.get(user, 0.0)
@@ -212,8 +277,8 @@ def distinct_hours(flags: Sequence[Flag]) -> float:
     seen: set[tuple[str, str, float, str]] = set()
     total = 0.0
     for flag in flags:
-        if flag.kind == "single_ticket_concentration":
-            continue        # an aggregate of entries already counted individually
+        if flag.kind in ("single_ticket_concentration", "internal_over_client"):
+            continue        # aggregates of entries already counted individually
         key = (flag.user, flag.ticket, flag.hours, flag.detail[:0])
         if key in seen:
             continue
@@ -227,9 +292,14 @@ def distinct_hours(flags: Sequence[Flag]) -> float:
 # the fewest hours (6.92 of 285) -- sorted by hours alone the most actionable rows
 # landed near row 300, where nobody scrolls.
 _PRIORITY = {
-    "client_owned_ticket": 0,
+    # The person-level view first: it is the question being asked -- whose week went
+    # to internal work instead of clients -- and its rows carry the most hours.
+    "internal_over_client": 0,
+    # Then a substantial single entry on a client's own ticket. Rare now that it
+    # needs 3h+, and the only signal that names a client who could have been billed.
+    "client_owned_ticket": 1,
 }
-_DEFAULT_PRIORITY = 1
+_DEFAULT_PRIORITY = 2
 
 
 def _ordering(flag: "Flag") -> tuple:

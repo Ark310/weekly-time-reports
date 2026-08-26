@@ -26,11 +26,14 @@ def entry(user="m.duarte", hours=1.0, day=MON, client="Contoso", ticket="47845",
 
 
 def facts(ticket="47845", organization="Contoso ", status="Closed",
-          days_since_update=5):
+          days_since_update=5, last_updated=date(2026, 8, 10)):
+    """`last_updated` defaults BEFORE the test week, so a closed ticket counts as
+    "time logged after closure" unless a test says otherwise."""
     return {ticket: TicketFacts(ticket=ticket, organization=organization,
                                 status=status, status_group="Completed",
                                 days_since_reported=400,
-                                days_since_update=days_since_update)}
+                                days_since_update=days_since_update,
+                                last_updated=last_updated)}
 
 
 def kinds(flags):
@@ -165,7 +168,7 @@ def test_a_ticket_of_unknown_age_is_not_guessed_at():
 def test_internal_time_on_a_ticket_owned_by_a_paying_client_is_flagged():
     """The strongest signal available: the ticket belongs to a client, but the time
     was booked internal and marked non-billable."""
-    flags = review([entry(hours=1.0)],
+    flags = review([entry(hours=4.0)],
                    facts(organization="Fabrikam", status="04 - Scoping"), WEEK)
     owned = [f for f in flags if f.kind == "client_owned_ticket"]
     assert owned and "Fabrikam" in owned[0].detail
@@ -272,17 +275,129 @@ def test_client_owned_flags_lead_regardless_of_how_few_hours_they_carry():
     """On real data they were 6.92 of 285 hours, so sorting by hours alone put the
     most actionable rows near row 300 where nobody scrolls. They are the only signal
     that names a client who could have been billed."""
-    records = [entry(user="small", hours=0.4, ticket="1"),
-               entry(user="big", hours=9.0, ticket="2")]
+    records = [entry(user="small", hours=3.4, ticket="1"),
+               entry(user="small", hours=20.0, client="Northwind", ticket="9",
+                     billable="YES"),
+               entry(user="big", hours=9.0, ticket="2"),
+               entry(user="big", hours=40.0, client="Northwind", ticket="9",
+                     billable="YES")]
     index = {"1": TicketFacts("1", organization="Fabrikam", status="04 - Scoping"),
-             "2": TicketFacts("2", organization="Contoso ", status="Closed")}
+             "2": TicketFacts("2", organization="Contoso ", status="04 - Scoping")}
     flags = review(records, index, WEEK)
-    assert flags[0].kind == "client_owned_ticket"
-    assert flags[0].hours < flags[1].hours, "it led despite carrying fewer hours"
+    owned = [i for i, f in enumerate(flags) if f.kind == "client_owned_ticket"]
+    others = [i for i, f in enumerate(flags)
+              if f.kind not in ("client_owned_ticket", "internal_over_client")]
+    assert owned, flags
+    assert min(owned) < min(others), "the client-owned entry must lead the rest"
+    assert flags[min(owned)].hours < flags[min(others)].hours
 
 
 def test_within_a_priority_the_biggest_hours_still_lead():
     records = [entry(user="a", hours=3.0), entry(user="b", hours=9.0)]
     flags = review(records, facts(status="Closed"), WEEK)
     closed = [f for f in flags if f.kind == "closed_ticket"]
+    assert len(closed) == 2, closed
     assert closed[0].hours > closed[-1].hours
+
+
+# --- the rules reworked after reviewing real false positives --------------
+
+def test_a_small_internal_entry_on_a_client_ticket_is_no_longer_flagged():
+    """All six client-owned flags in one real week were 0.43-1.67h of ordinary
+    practice -- knowledge transfer, internal scoping, config work -- each sitting
+    beside correctly billed client entries on the same ticket. Six false positives
+    out of six, which is how a signal trains people to ignore the whole list.
+    """
+    flags = review([entry(hours=1.67)],
+                   facts(organization="Fabrikam", status="04 - Scoping"), WEEK)
+    assert "client_owned_ticket" not in kinds(flags)
+
+
+def test_a_substantial_internal_entry_on_a_client_ticket_still_is():
+    flags = review([entry(hours=3.5)],
+                   facts(organization="Fabrikam", status="04 - Scoping"), WEEK)
+    assert "client_owned_ticket" in kinds(flags)
+
+
+def test_the_client_owned_threshold_is_over_three_hours_not_at_it():
+    for hours, expected in ((3.0, False), (3.01, True)):
+        flags = review([entry(hours=hours)],
+                       facts(organization="Fabrikam", status="04 - Scoping"), WEEK)
+        assert ("client_owned_ticket" in kinds(flags)) is expected, hours
+
+
+def test_hours_logged_before_a_ticket_closed_are_not_flagged():
+    """Work done while the ticket was open, closed afterwards, is ordinary. On a
+    real week this separated 25 legitimate entries (37.04 h) from 156 (214.90 h)
+    that genuinely landed after the ticket's last update."""
+    flags = review([entry(hours=1.0, day=WEEK[0])],
+                   facts(status="Closed", last_updated=date(2026, 8, 20)), WEEK)
+    assert "closed_ticket" not in kinds(flags)
+
+
+def test_hours_logged_after_a_ticket_closed_are_flagged():
+    flags = review([entry(hours=1.0, day=WEEK[4])],
+                   facts(status="Closed", last_updated=date(2026, 8, 10)), WEEK)
+    closed = [f for f in flags if f.kind == "closed_ticket"]
+    assert closed and "2026-08-10" in closed[0].detail
+
+
+def test_a_closed_ticket_with_no_update_date_is_not_guessed_at():
+    """Without a cutoff there is no way to tell before from after, and inventing
+    one either buries the real cases or manufactures them."""
+    index = {"47845": TicketFacts("47845", organization="Contoso ",
+                                  status="Closed", last_updated=None)}
+    flags = review([entry(hours=1.0)], index, WEEK)
+    assert "closed_ticket" not in kinds(flags)
+
+
+def test_a_week_that_went_more_to_internal_work_than_clients_is_flagged():
+    """The rule that replaces reading an aggregate as a single entry: the person is
+    the unit and their internal tickets are the evidence."""
+    records = [entry(user="someone", hours=8.09, ticket="71738"),
+               entry(user="someone", hours=4.0, client="Northwind", ticket="9",
+                     billable="YES")]
+    flags = review(records, facts(ticket="71738", status="04 - Scoping"), WEEK)
+    over = [f for f in flags if f.kind == "internal_over_client"]
+    assert over and over[0].ticket == "71738"
+    assert "8.09 h internal against 4.00 h client" in over[0].detail
+
+
+def test_a_week_that_went_mostly_to_clients_is_not_flagged():
+    """moretti's real week: 42.34 h total, 9.76 h internal against 32.58 h client,
+    with 8.09 h across six entries on one internal ticket. He was reported as a
+    wrong flag, and under this rule he is correctly silent."""
+    records = [entry(user="moretti", hours=8.09, ticket="71738"),
+               entry(user="moretti", hours=1.67, ticket="78343"),
+               entry(user="moretti", hours=32.58, client="Fabrikam", ticket="9",
+                     billable="YES")]
+    flags = review(records, facts(ticket="71738", status="04 - Scoping"), WEEK)
+    assert "internal_over_client" not in kinds(flags)
+
+
+def test_a_fully_billed_internal_week_is_not_flagged_as_internal_over_client():
+    """Internal work that was billed is not a missed opportunity."""
+    records = [entry(user="a", hours=30.0, billable="YES"),
+               entry(user="a", hours=2.0, client="Northwind", billable="YES")]
+    flags = review(records, facts(status="04 - Scoping"), WEEK)
+    assert "internal_over_client" not in kinds(flags)
+
+
+def test_only_the_tickets_carrying_unbilled_time_are_listed_as_evidence():
+    records = [entry(user="a", hours=10.0, ticket="billed", billable="YES"),
+               entry(user="a", hours=9.0, ticket="unbilled", billable="NO"),
+               entry(user="a", hours=1.0, client="Northwind", billable="YES")]
+    index = {t: TicketFacts(t, organization="Contoso ", status="04 - Scoping")
+             for t in ("billed", "unbilled")}
+    flags = review(records, index, WEEK)
+    over = [f.ticket for f in flags if f.kind == "internal_over_client"]
+    assert over == ["unbilled"], over
+
+
+def test_the_person_level_view_leads_the_list():
+    """It is the question being asked -- whose week went to internal work instead
+    of clients -- and its rows carry the most hours."""
+    records = [entry(user="a", hours=9.0, ticket="1"),
+               entry(user="a", hours=1.0, client="Northwind", billable="YES")]
+    flags = review(records, facts(ticket="1", status="04 - Scoping"), WEEK)
+    assert flags[0].kind == "internal_over_client"

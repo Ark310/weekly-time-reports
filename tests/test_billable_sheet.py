@@ -46,7 +46,7 @@ def test_every_flag_becomes_a_row_with_person_ticket_and_hours():
 def test_the_signals_are_named_in_plain_english():
     """A reader should not have to know the internal kind strings."""
     text = " | ".join(_cells(_sheet()))
-    assert "Ticket belongs to a client" in text
+    assert "Large entry on a client's ticket" in text
     assert "Ticket is closed" in text
     assert "client_owned_ticket" not in text
 
