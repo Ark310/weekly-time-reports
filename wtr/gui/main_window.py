@@ -15,7 +15,7 @@ workbook over last week's good one.
 from __future__ import annotations
 
 import traceback
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QDate, Qt, QThread
@@ -225,11 +225,31 @@ class MainWindow(QMainWindow):
         # happened in this session is actively misleading.
         self.progress.setVisible(False)
 
+        # Roster and selection had NO way to persist: AppState.save() existed and
+        # nothing ever called it, so every department edit and every tick was lost
+        # on exit and had to be redone from scratch each session.
+        self.save_roster_button = QPushButton("Save roster && selection")
+        self.save_roster_button.setToolTip(
+            "Write the roster, who is selected, and the rules to "
+            "~/.contoso/. Saved automatically when you close the app too.")
+        self.save_roster_button.clicked.connect(self.save_roster)
+        self.roster_status = QLabel("")
+        self.roster_status.setObjectName("headerSubtitle")
+        self._roster_dirty = False
+        # Every pane that can change what gets saved marks it dirty.
+        self.selection_tree.selection_changed.connect(self._mark_roster_dirty)
+        self.roster_editor.roster_changed.connect(self._mark_roster_dirty)
+
+        save_row = QHBoxLayout()
+        save_row.addWidget(self.save_roster_button)
+        save_row.addWidget(self.roster_status, 1)
+
         split = QSplitter(Qt.Orientation.Horizontal)
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(self.tabs)
+        left_layout.addLayout(save_row)
         split.addWidget(left)
         split.addWidget(results_holder)
         split.setStretchFactor(1, 3)
@@ -607,6 +627,42 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save failed", detail)
             return
         self._log(f"Saved {written}")
+
+    def _mark_roster_dirty(self) -> None:
+        self._roster_dirty = True
+        self.roster_status.setText("unsaved changes")
+
+    def save_roster(self) -> bool:
+        """Persist the roster, the selection and the rules. Returns True on success.
+
+        Reports failure rather than swallowing it: silently failing to save is how
+        the user comes back tomorrow to find the same work missing again.
+        """
+        try:
+            self.state.save()
+        except OSError as exc:
+            self.roster_status.setText(f"could not save: {exc}")
+            self._log(f"Saving the roster failed: {exc}")
+            return False
+        self._roster_dirty = False
+        self.roster_status.setText(
+            f"saved {datetime.now().strftime('%H:%M:%S')}")
+        self._log(f"Saved the roster and selection "
+                  f"({len(self.state.selected)} of {len(self.state.roster)} selected).")
+        return True
+
+    def closeEvent(self, event) -> None:
+        """Save pending roster edits on the way out.
+
+        The explicit button is the primary route, but forgetting it is exactly how
+        the edits were being lost, and there is nothing to weigh up: the file holds
+        the roster the user just curated. Failure must not block the close --
+        save_roster() already reports it, and refusing to quit over a failed write
+        would trap them in the app.
+        """
+        if self._roster_dirty:
+            self.save_roster()
+        super().closeEvent(event)
 
     def _on_email_settings_changed(self) -> None:
         """Persist the email settings as they are edited.

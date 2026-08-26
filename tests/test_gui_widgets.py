@@ -835,7 +835,8 @@ def test_enabling_the_schedule_reports_the_real_status(qapp):
             return RunnerResult(0, "Status:    Ready\n", "")
         return RunnerResult(0)
 
-    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"]})
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
     panel.enable_schedule(runner=runner)
     assert "Scheduled" in panel.schedule_status.text()
     assert "Ready" in panel.schedule_status.text()
@@ -849,7 +850,8 @@ def test_a_failed_registration_is_reported_not_claimed_as_success(qapp):
     def denied(_argv):
         return RunnerResult(1, "", "Access is denied.")
 
-    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"]})
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
     panel.enable_schedule(runner=denied)
     assert "could not schedule" in panel.schedule_status.text().lower()
     assert "Scheduled —" not in panel.schedule_status.text()
@@ -1103,26 +1105,28 @@ def test_a_hand_resized_column_is_not_overwritten_by_the_next_window_resize(qapp
     assert pane.members.columnWidth(slack) == 420
 
 
-def test_the_recipient_hint_sits_under_the_field_it_describes(qapp):
-    """Below "Subject" it read as advice about subject lines."""
+def test_the_test_recipients_hint_sits_with_the_test_recipients(qapp):
+    """The hint explains the TEST list, so it belongs beside it. It used to sit
+    below Subject, where it read as advice about subject lines -- and Subject has
+    now moved to its own settings box entirely."""
     from PySide6.QtWidgets import QFormLayout, QLabel
 
-    from wtr.gui.email_panel import EmailPanel
+    from wtr.gui.email_panel import TEST_HINT, EmailPanel
 
     panel = EmailPanel()
     form = panel.recipients.parentWidget().layout()
     assert isinstance(form, QFormLayout)
+
     rows = {}
     for row in range(form.rowCount()):
         field = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
         if field is not None and field.widget() is not None:
             rows[row] = field.widget()
     recipients_row = next(r for r, w in rows.items() if w is panel.recipients)
-    subject_row = next(r for r, w in rows.items() if w is panel.subject)
     hint_row = next(r for r, w in rows.items()
-                    if isinstance(w, QLabel) and "One address per line" in w.text())
-    assert recipients_row < hint_row < subject_row
-
+                    if isinstance(w, QLabel) and w.text() == TEST_HINT)
+    assert recipients_row < hint_row
+    assert panel.subject.parentWidget() is not panel.recipients.parentWidget(),         "Subject belongs in the shared settings box, not the test box"
 
 def test_a_popped_out_tab_keeps_a_visible_close_button_when_focused(qapp, monkeypatch, tmp_path):
     """Qt's own close button exists and reports visible on the selected tab but
@@ -1315,3 +1319,212 @@ def test_a_windowed_build_gets_a_stream_before_the_cli_prints(monkeypatch, tmp_p
     assert sys.stdout is not None and sys.stderr is not None
     print("a line the weekly run would have crashed on")
     assert (tmp_path / ".contoso" / "headless.log").is_file()
+
+
+# --- roster and selection persistence -------------------------------------
+
+def test_roster_edits_were_never_saved_before_and_are_now(qapp, monkeypatch, tmp_path):
+    """AppState.save() existed and nothing in the GUI ever called it, so every
+    department edit and every tick was lost on exit and had to be redone."""
+    from wtr.core.model import RosterEntry
+
+    win = _window(monkeypatch, tmp_path)
+    win.state.roster.append(RosterEntry("newperson", "New Person", "Deployment"))
+    win.state.selected.add("newperson")
+
+    assert win.save_roster() is True
+
+    roster_file = tmp_path / ".contoso" / "wtr_roster.json"
+    assert roster_file.is_file(), "nothing was written"
+    assert "newperson" in roster_file.read_text(encoding="utf-8")
+
+
+def test_the_save_button_shows_when_there_is_something_to_save(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    assert win.roster_status.text() == ""
+
+    win.selection_tree.selection_changed.emit()
+
+    assert "unsaved" in win.roster_status.text().lower()
+
+
+def test_saving_reports_the_time_so_the_press_is_visibly_acknowledged(qapp, monkeypatch, tmp_path):
+    win = _window(monkeypatch, tmp_path)
+    win._mark_roster_dirty()
+    win.save_roster()
+    assert "saved" in win.roster_status.text().lower()
+    assert "unsaved" not in win.roster_status.text().lower()
+
+
+def test_closing_the_window_saves_pending_edits(qapp, monkeypatch, tmp_path):
+    """The button is the primary route, but forgetting it is exactly how the edits
+    were being lost."""
+    from wtr.core.model import RosterEntry
+
+    win = _window(monkeypatch, tmp_path)
+    win.state.roster.append(RosterEntry("lateedit", "Late Edit", "CSQA"))
+    win._mark_roster_dirty()
+
+    win.close()
+
+    roster_file = tmp_path / ".contoso" / "wtr_roster.json"
+    assert roster_file.is_file() and "lateedit" in roster_file.read_text(encoding="utf-8")
+
+
+def test_closing_with_nothing_pending_writes_nothing(qapp, monkeypatch, tmp_path):
+    """A clean close must not rewrite the file: a needless write to a OneDrive
+    folder is a needless chance to fail."""
+    win = _window(monkeypatch, tmp_path)
+    saved = []
+    monkeypatch.setattr(win.state, "save", lambda *a, **k: saved.append(1))
+
+    win.close()
+
+    assert saved == []
+
+
+def test_a_failed_save_is_reported_rather_than_swallowed(qapp, monkeypatch, tmp_path):
+    """Silently failing to save is how the user comes back tomorrow to find the
+    same work missing again."""
+    win = _window(monkeypatch, tmp_path)
+
+    def refuse(*a, **k):
+        raise OSError("the folder is read-only")
+
+    monkeypatch.setattr(win.state, "save", refuse)
+    win._mark_roster_dirty()
+
+    assert win.save_roster() is False
+    assert "could not save" in win.roster_status.text().lower()
+    assert "read-only" in win.roster_status.text()
+
+
+def test_a_failed_save_on_close_does_not_trap_the_user_in_the_app(qapp, monkeypatch, tmp_path):
+    """Refusing to quit over a failed write would be worse than the lost edit."""
+    win = _window(monkeypatch, tmp_path)
+    monkeypatch.setattr(win.state, "save",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("nope")))
+    win._mark_roster_dirty()
+
+    win.close()          # must not raise
+    assert "could not save" in win.roster_status.text().lower()
+
+
+# --- two recipient lists, and the validation button -----------------------
+
+def _ok_probe():
+    return lambda: (True, "Outlook responded")
+
+
+def _runner_with_task(present=True):
+    from wtr.notify.schedule import RunnerResult
+
+    def runner(argv):
+        if present:
+            return RunnerResult(0, "Status:    Ready\n", "")
+        return RunnerResult(1, "", "cannot find the file specified")
+    return runner
+
+
+def test_the_test_list_and_the_weekly_list_are_separate(qapp):
+    """With one list, every test send goes to the whole team, and testing safely
+    means editing the saved list and remembering to put it back."""
+    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"],
+                                "email_schedule_recipients": ["user@contoso.example",
+                                                              "user@contoso.example"]})
+    assert panel.recipient_list() == ["user@contoso.example"]
+    assert panel.schedule_recipient_list() == ["user@contoso.example", "user@contoso.example"]
+
+
+def test_editing_the_test_list_does_not_touch_the_weekly_list(qapp):
+    """The saved config must keep them apart too, not just the two widgets."""
+    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"],
+                                "email_schedule_recipients": ["user@contoso.example"]})
+
+    panel.recipients.setPlainText("user@contoso.example")
+
+    assert panel.recipient_list() == ["user@contoso.example"]
+    assert panel.schedule_recipient_list() == ["user@contoso.example"]
+    assert panel._config["email_schedule_recipients"] == ["user@contoso.example"]
+    assert panel._config["email_recipients"] == ["user@contoso.example"]
+
+
+def test_the_schedule_is_refused_when_only_the_test_list_is_filled(qapp):
+    """Otherwise the weekly task registers and mails whoever was testing."""
+    panel = _email_panel(qapp, {"email_recipients": ["user@contoso.example"]})
+    assert panel.enable_schedule(runner=_runner_with_task()) is None
+    assert "weekly recipient" in panel.schedule_status.text().lower()
+
+
+def test_validate_reports_every_link_in_the_chain(qapp):
+    """These are the checks that would otherwise fail at 09:00 on a Monday with
+    nobody watching."""
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
+    results = panel.validate_setup(runner=_runner_with_task(), probe=_ok_probe())
+
+    assert len(results) >= 5, results
+    assert all(ok for ok, _ in results), [m for ok, m in results if not ok]
+    assert "checked" in panel.validation_status.text().lower()
+
+
+def test_validate_fails_loudly_when_there_are_no_weekly_recipients(qapp):
+    panel = _email_panel(qapp, {})
+    results = panel.validate_setup(runner=_runner_with_task(), probe=_ok_probe())
+    failures = [m for ok, m in results if not ok]
+    assert any("no weekly recipients" in m for m in failures), failures
+
+
+def test_validate_catches_something_that_is_not_an_address(qapp):
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["team.contoso.example"]})
+    results = panel.validate_setup(runner=_runner_with_task(), probe=_ok_probe())
+    assert any(not ok and "address" in m for ok, m in results), results
+
+
+def test_validate_reports_an_unreachable_outlook(qapp):
+    """Outlook COM needs an interactive session; a task that registers happily and
+    then cannot send is the failure this catches."""
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
+    results = panel.validate_setup(
+        runner=_runner_with_task(),
+        probe=lambda: (False, "Outlook could not be started"))
+    assert any(not ok and "Outlook" in m for ok, m in results), results
+
+
+def test_validate_says_when_no_task_is_registered_yet(qapp):
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
+    results = panel.validate_setup(runner=_runner_with_task(present=False),
+                                   probe=_ok_probe())
+    assert any(not ok and "no weekly task" in m.lower() for ok, m in results), results
+
+
+def test_validate_never_sends_anything(qapp):
+    """The probe creates a draft and deletes it. A validation button that mailed the
+    team would be worse than no button."""
+    calls = []
+
+    def probe():
+        calls.append("probed")
+        return True, "Outlook responded"
+
+    panel = _email_panel(qapp,
+                         {"email_schedule_recipients": ["user@contoso.example"]})
+    panel.validate_setup(runner=_runner_with_task(), probe=probe)
+    assert calls == ["probed"]
+
+
+def test_the_scheduled_run_emails_the_weekly_list_not_the_test_list(tmp_path):
+    """The whole point of two lists: --headless-email is what the task runs."""
+    from wtr.store import config as config_store
+
+    import tests.test_cli as cli_tests
+
+    config_store.save({"username": "AbdulK",
+                       "email_recipients": ["user@contoso.example"],
+                       "email_schedule_recipients": ["user@contoso.example"]})
+    sent: list = []
+    cli_tests._run_email(["--week", "2026-01-26"], tmp_path, sent)
+    assert sent[0]["to"] == ["user@contoso.example"]

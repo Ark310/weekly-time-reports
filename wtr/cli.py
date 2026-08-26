@@ -202,8 +202,12 @@ def run(argv: Sequence[str], *, fetcher=None, today: date | None = None) -> int:
         print(f"Wrote {pdf_written}")
 
     if args.headless_email:
+        # The weekly task has its own recipient list, so a test send cannot mail
+        # the whole team and editing one list cannot silently change the other.
+        # --to still wins, then the schedule list, then the manual list.
         code = _email_report(cfg, report, written, pdf_written,
-                             override_to=args.to)
+                             override_to=args.to
+                             or (cfg.get("email_schedule_recipients") or None))
         if code != 0:
             return code
     print(f"{len(report.members)} members, "

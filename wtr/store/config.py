@@ -22,6 +22,10 @@ DEFAULTS: dict = {
     # stored for email, because Outlook sends through the user's own authenticated
     # profile.
     "email_recipients": [],
+    # A SECOND list, on purpose. The weekly task and the test button must not share
+    # one: with a single list every test send goes to the whole team, and testing
+    # safely means editing the saved list and remembering to put it back.
+    "email_schedule_recipients": [],
     "email_subject": None,
     "email_sender": None,
     "email_schedule_day": "MON",
