@@ -358,20 +358,21 @@ def test_grand_total_row_closes_the_sheet():
     assert ws.cell(row=ws.max_row, column=1).font.bold is True
 
 
-def test_write_workbook_produces_the_three_expected_sheets(tmp_path):
+def test_write_workbook_produces_the_expected_sheets(tmp_path):
     out = write_workbook(sample_report(), tmp_path / "wtr.xlsx",
                          raw_records=[{"UserName": "oakes", "DURATION": "7.02",
                                        "TASK_DATE": "2026-01-26T00:00:00"}])
     assert out.exists()
     wb = load_workbook(out)
-    assert wb.sheetnames == ["General Report", "export", "Validation"]
+    # Flags sits immediately after the grid it explains.
+    assert wb.sheetnames == ["General Report", "Flags", "export", "Validation"]
     assert wb["export"]["A1"].value == "UserName"
 
 
 def test_write_workbook_omits_the_export_sheet_when_no_raw_rows_are_supplied(tmp_path):
     out = write_workbook(sample_report(), tmp_path / "wtr2.xlsx")
     wb = load_workbook(out)
-    assert wb.sheetnames == ["General Report", "Validation"]
+    assert wb.sheetnames == ["General Report", "Flags", "Validation"]
 
 
 def test_export_sheet_headers_union_every_record_not_just_the_first():
@@ -694,8 +695,21 @@ def test_the_split_written_to_the_sheet_reconciles_with_the_grand_total(tmp_path
 # --- portal text that looks like a formula ---------------------------------
 
 def _export_xml(path):
+    """The export sheet's raw XML.
+
+    Resolved by NAME rather than by a hardcoded sheet2.xml: adding the Flags sheet
+    ahead of it moved export from sheet 2 to sheet 3, and the index version then
+    read a different sheet entirely -- reporting that the ticket text had been
+    dropped when it was sitting untouched one sheet along.
+    """
     import zipfile
-    return zipfile.ZipFile(path).read("xl/worksheets/sheet2.xml").decode()
+
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(path)
+    index = workbook.sheetnames.index("export") + 1
+    workbook.close()
+    return zipfile.ZipFile(path).read(f"xl/worksheets/sheet{index}.xml").decode()
 
 
 def test_a_leading_equals_in_portal_text_is_not_written_as_a_formula(tmp_path):

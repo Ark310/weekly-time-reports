@@ -19,6 +19,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from wtr.core.model import MemberRow, WeeklyReport
 from wtr.report import brand
+from wtr.report.flags_sheet import write_flags_sheet
 from wtr.report.validation_sheet import write_validation_sheet
 
 SHEET_NAME = "General Report"
@@ -484,8 +485,9 @@ def write_workbook(
     billable_flags: Sequence[object] | None = None,
     billable_note: str = "",
 ) -> Path:
-    """Write the workbook. Sheets: General Report, export (if any), Validation,
-    Billable Review (whenever a review was run, even if it found nothing).
+    """Write the workbook. Sheets: General Report, Flags, export (if any),
+    Validation, Billable Review (whenever a review was run, even if it found
+    nothing).
 
     Written to a temp file in the target's own directory and then os.replace()d
     into place, so a failure partway through (disk full, process killed) leaves
@@ -519,6 +521,10 @@ def write_workbook(
         workbook = Workbook()
         workbook.remove(workbook.active)
         write_general_report(workbook, report)
+        # Straight after the General Report it explains, and always written: a
+        # sheet that vanishes on a clean week is indistinguishable from a feature
+        # that broke, so on a clean week it says "nothing" in words instead.
+        write_flags_sheet(workbook, report)
 
         records = list(raw_records) if raw_records is not None else []
         if records:

@@ -91,7 +91,8 @@ def test_run_writes_a_workbook_without_touching_a_browser(tmp_path):
     assert written[0].name == "Contoso Time Ledger 01-26 to 01-31.xlsx"
 
     workbook = load_workbook(written[0])
-    assert workbook.sheetnames == ["General Report", "export", "Validation"]
+    assert workbook.sheetnames == ["General Report", "Flags", "export",
+                                   "Validation"]
 
     ws = workbook["General Report"]
     by_username = {row[0].value: row for row in ws.iter_rows(min_row=3) if row[0].value}

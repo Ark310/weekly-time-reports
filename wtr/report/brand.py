@@ -8,6 +8,8 @@ from __future__ import annotations
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+from wtr.core.report_flags import NEAR_MISS_BAND as _NEAR_MISS_BAND
+
 BRAND = "FF51639E"
 BRAND_DEEP = "FF3F4F82"
 
@@ -67,22 +69,28 @@ RED_FG = "FF9C0006"
 AMBER_BG = "FFFFEB9C"
 AMBER_FG = "FF9C5700"
 
-_RED_FILL = PatternFill(start_color=RED_BG, end_color=RED_BG, fill_type="solid")
-_RED_FONT = Font(color=RED_FG)
-_AMBER_FILL = PatternFill(start_color=AMBER_BG, end_color=AMBER_BG, fill_type="solid")
-_AMBER_FONT = Font(color=AMBER_FG)
+# Public: the Flags sheet tints its own rows in these same pairs so a row there is
+# recognisable as the cell it describes on the grid. The rules below use them too,
+# so there is one definition of "this is what red looks like" rather than a private
+# one for the conditional formatting and a second for everything else.
+RED_FILL = PatternFill(start_color=RED_BG, end_color=RED_BG, fill_type="solid")
+RED_FONT = Font(color=RED_FG)
+AMBER_FILL = PatternFill(start_color=AMBER_BG, end_color=AMBER_BG, fill_type="solid")
+AMBER_FONT = Font(color=AMBER_FG)
+
+_RED_FILL = RED_FILL
+_RED_FONT = RED_FONT
+_AMBER_FILL = AMBER_FILL
+_AMBER_FONT = AMBER_FONT
 _STRONG_FILL = PatternFill(start_color="FFFF8A8A", end_color="FFFF8A8A", fill_type="solid")
 _STRONG_FONT = Font(color="FF7F0000", bold=True)
-_YELLOW_FILL = PatternFill(start_color=AMBER_BG, end_color=AMBER_BG, fill_type="solid")
-_YELLOW_FONT = Font(color=AMBER_FG)
+_YELLOW_FILL = AMBER_FILL
+_YELLOW_FONT = AMBER_FONT
 
-# How far below the threshold still counts as "nearly there" rather than short.
-# With the default threshold of 7.0 this is the 6.90-6.99 band the operator asked
-# to see in yellow: close enough that chasing it would be noise, far enough that
-# it should not read as clean either. Derived from the threshold rather than hard
-# -coded at 6.9, so lowering red_threshold moves the amber band with it instead of
-# silently leaving it stranded above the red one.
-NEAR_MISS_BAND = 0.1
+# Re-exported, not redefined: the band is a rule about the data, so wtr.core owns
+# it and every renderer reads the same number. Declaring it in both places would
+# let the sheet colour a cell that the Flags sheet says is not flagged.
+NEAR_MISS_BAND = _NEAR_MISS_BAND
 
 
 def _num(value: float) -> str:
