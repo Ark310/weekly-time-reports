@@ -123,6 +123,17 @@ other than the code to decide it.*
   A settings decision. Since v0.0.11 the Rules tab lists such holidays and labels
   them "not in your holiday locations" rather than hiding them, so the question is
   now visible in the app instead of only in this document.
+
+  **The backfill gives this a sharper answer than it had.** Across the portal's
+  whole seven-year calendar there are only **four `Onshore` entries**, and two of
+  them are plainly not real holidays: `jhkhjkhjk4` (2025-12-11) and a lower-cased
+  `christmas` (2024-12-25). The other two are Simcoe Day and an unnamed 2020-01-20.
+  So `Onshore` is not a maintained location with a calendar we are wrongly ignoring
+  — it is a barely-used one with two test rows in it. Adding `Onshore` to
+  `holiday_locations` today would deduct a day for `jhkhjkhjk4`, which is worse
+  than the problem it fixes. The real question is whether onshore staff should have
+  a maintained calendar at all; until they do, the current setting is the safer
+  one, and the Rules tab makes the omission visible rather than silent.
 - **Blank `DURATION` in the portal's time-entry form.** Each blank contributes 0.0,
   so an affected week reads lower than it was, and the blanks concentrate in
   `Analysis` (49.4% of blanks against 25.6% of rows). The durable fix is making the
@@ -1022,9 +1033,39 @@ that is not stable across the two.
 Replay is unchanged at **506 documented legacy differences and zero renderer
 differences**, verified against the same count before the layout change.
 
+## Backfilling the holiday history
+
+`scripts/backfill_holidays.py` seeds the history from the portal's own calendar in
+one read, so it does not have to start at whichever week the tool was first run for.
+The session is deliberately narrow and deliberately visible: it logs in, opens
+`/timeledger/holidays`, reads it, and stops — the browser is shown unless
+`--headless` is passed, and `--dry-run` reports without writing. A test asserts that
+exactly one page is visited, so a second one fails the suite rather than being
+discovered in a browser window.
+
+Run against the live portal on 2026-08-27: **52 calendar rows, 50 holidays recorded,
+spanning 2019-10-05 to 2026-08-26** — Offshore 43, Onshore 4, Karachi 3. Two
+`Working Day` rows were read and correctly not filed as holidays, and nothing had an
+unparseable date.
+
+Two things the calendar itself shows, which are worth knowing before trusting it:
+
+* **It has gaps.** One entry for all of 2021 and **none at all for 2022 or 2023**.
+  Regular Days for those weeks were therefore computed against an unreduced
+  baseline. Nothing can recover that now — the portal is the only record — but a
+  historical average from those years should be read with it in mind.
+* **`Onshore` is barely maintained.** Four entries in seven years, two of them test
+  rows. See the Simcoe Day item above; this materially changes the answer.
+
+This also corrected a claim in `wtr/store/holidays.py`: the page does carry history,
+rather than only answering "what is on it now". The history is still worth keeping,
+because that page is the portal's live working calendar and an entry can be edited
+or removed at any time — but the original wording overstated the case, and a comment
+that overstates its reason is one nobody trusts the next time.
+
 ## Verification
 
-708 tests. Thirty-three mutations were run across this version's changes — the
+725 tests. Thirty-three mutations were run across this version's changes — the
 signed difference, the department row placement, the live `SUM`, the stop-if-true
 tier boundary, the team boxes, header wrapping, the flag severities, the clean-week
 sheet — and every one was caught.

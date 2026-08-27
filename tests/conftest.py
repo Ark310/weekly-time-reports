@@ -152,7 +152,10 @@ def _real_store_must_survive_the_suite():
     """
     real_home = Path(*Path.home().parts)          # resolved now, while unpatched
     store = real_home / ".contoso"
-    watched = ("wtr_roster.json", "wtr_settings.json")
+    # Every file the app persists. wtr_holidays.json joined the list the moment
+    # a store started writing it -- a canary that watches two of three files
+    # gives exactly the false assurance it exists to prevent.
+    watched = ("wtr_roster.json", "wtr_settings.json", "wtr_holidays.json")
 
     def snapshot() -> dict[str, str | None]:
         return {

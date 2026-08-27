@@ -1,13 +1,19 @@
 """A running history of the public holidays the portal has shown us.
 
-The portal's Holidays & Overtime page only reliably answers "what is on it now".
-It has no archive we can page back through, so a holiday that mattered to an
-earlier week can simply stop being visible -- and then a reader looking at an
-old report has no way to see why somebody's Regular Days were 3.86 that week.
+The portal's Holidays & Overtime page is a live list: it answers "what is on it
+now". Measured, it does carry history -- 52 rows back to 2019 -- but it is the
+portal's working calendar, editable by whoever maintains it, so an entry that
+mattered to an earlier week can be corrected or removed at any time. A reader
+looking at an old report would then have no way to see why somebody's Regular
+Days were 3.86 that week.
 
 So every run files what it saw, and nothing is ever dropped. The file grows by a
 few dozen rows a year, which is nothing, and in exchange the Rules tab can always
 show the calendar the reports were actually built against.
+
+`scripts/backfill_holidays.py` seeds this from the portal's whole calendar in one
+read, so the history does not have to start at whichever week the tool was first
+run for.
 
 Merged on (date, name, location), because that triple is what identifies a
 holiday: the same name recurs annually, and one date carries different entries per
