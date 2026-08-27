@@ -675,9 +675,158 @@ def test_the_billable_boxes_follow_the_department_filter(qapp):
 
 def test_billable_columns_appear_in_the_member_grid(qapp):
     pane, _, _ = _preview_with_report(qapp)
-    headers = [pane.members.horizontalHeaderItem(i).text()
+    headers = [pane.members.horizontalHeaderItem(i).text().replace(chr(10), " ")
                for i in range(pane.members.columnCount())]
-    assert "Billable" in headers and "Non-Billable" in headers
+    assert "Billable Hours" in headers and "Non-Billable Hours" in headers
+
+
+def test_the_member_grid_uses_the_workbooks_own_headings(qapp):
+    """The app grid and the sheet name every figure identically.
+
+    Built from excel_writer.HEADERS rather than a second hand-typed list, so the two
+    cannot drift: renaming a column in the workbook fails here until the app follows.
+    That matters more than it sounds -- the operator reads both side by side, and
+    Ctrl+C copies these headings into Excel, where a paste under different names is
+    worse than no headings at all.
+    """
+    from wtr.gui.preview import MEMBER_COLUMN_NAMES
+    from wtr.report import excel_writer as xl
+
+    assert MEMBER_COLUMN_NAMES == (
+        "Member", "Department", "Grand Total",
+        *xl.HEADERS[:7],                      # I through O, in the sheet's order
+        "Billable Hours", "Non-Billable Hours",
+    )
+    assert xl.HEADERS[7] == "Ave Daily Hour per Team", \
+        "P is a department-row figure and has no place in a member grid"
+
+
+def test_the_headings_wrap_on_screen_but_paste_as_one_line(qapp):
+    """Two lines in the header keeps the columns narrow; the clipboard gets one.
+
+    gridcopy flattens newlines precisely so this works -- a tab or newline inside a
+    copied cell would otherwise split it into new columns and rows on paste.
+    """
+    from wtr.gui import gridcopy
+    from wtr.gui.preview import MEMBER_COLUMNS
+
+    pane, _, _ = _preview_with_report(qapp)
+
+    # EVERY heading long enough to widen its column has to wrap. "any of them
+    # wrap" passes with one heading left un-wrapped -- and that one is then
+    # precisely the column that sets its own width from its sentence, which is
+    # the whole problem this replaced.
+    for name, width in MEMBER_COLUMNS:
+        flat = name.replace(chr(10), ' ')
+        if len(flat) > 16:
+            assert chr(10) in name, f'{flat!r} does not wrap; it will widen'
+        assert width <= 155, f'{flat!r} is {width}px wide'
+
+    header = pane.members.horizontalHeader()
+    assert header.minimumHeight() >= header.fontMetrics().height() * 2, \
+        "the header has room for one line, so a wrapped heading loses its second"
+
+    header_line = gridcopy.selection_as_tsv(pane.members).splitlines()[0]
+    assert chr(10) not in header_line
+    assert "Total Work days this week" in header_line.split(chr(9))
+
+
+def test_the_new_columns_carry_the_engines_figures(qapp):
+    """Expected, Actual and Difference come from the model, not a second sum here."""
+    pane, _, report = _preview_with_report(qapp)
+    member = report.members[0]
+    row = _row_of(pane, member.username)
+    assert pane.cell_text(row, "Expected Hours") == f"{member.expected_hours:,.2f}"
+    assert pane.cell_text(row, "Actual Hours") == f"{member.actual_hours:,.2f}"
+    assert pane.cell_text(row, "Difference") == f"{member.difference:+,.2f}"
+
+
+def test_the_difference_is_signed_in_the_grid(qapp):
+    """An unsigned difference reads as a surplus. The sign is the column."""
+    pane, _, _ = _preview_with_report(qapp)
+    for row in range(pane.member_count()):
+        assert pane.cell_text(row, "Difference")[0] in "+-", \
+            pane.cell_text(row, "Difference")
+
+
+def test_the_average_has_the_workbooks_two_tiers_in_the_grid(qapp):
+    """Red below 6.90, amber in 6.90-7.00, nothing at or above 7.00.
+
+    Driven through the real pane with hand-built averages, because the boundary is
+    the whole point: one tier here and two in the sheet would show the operator a
+    different set of names on screen than in the file they send on.
+    """
+    from wtr.core.model import DeptRow, MemberRow, Settings, WeeklyReport
+    from wtr.gui.preview import PreviewPane
+
+    window = _report().window
+
+    def member(name, average):
+        # days_reported 1.0 makes grand_total == average, so the tier under test is
+        # the only thing the numbers depend on.
+        return MemberRow(name, "SQA", {}, {}, average, 1.0, 0.0, 1.0, average,
+                         expected_hours=7.0)
+
+    members = [member("far_short", 6.50), member("just_short", 6.95),
+               member("exactly_at", 7.00), member("over", 8.00)]
+    report = WeeklyReport(window, [DeptRow("SQA", {}, 0.0, members)], Settings())
+
+    pane = PreviewPane()
+    pane.show_report(report)
+
+    rows = {pane.cell_text(r, "Member"): r for r in range(pane.member_count())}
+    assert pane.is_flagged(rows["far_short"])
+    assert not pane.is_near_miss(rows["far_short"])
+
+    assert pane.is_near_miss(rows["just_short"]), "6.95 must be amber, not clean"
+    assert not pane.is_flagged(rows["just_short"])
+
+    assert not pane.is_flagged(rows["exactly_at"])
+    assert not pane.is_near_miss(rows["exactly_at"]), "7.00 exactly is not short"
+    assert not pane.is_flagged(rows["over"])
+    assert not pane.is_near_miss(rows["over"])
+
+
+def test_a_negative_difference_is_flagged_even_when_the_average_is_fine(qapp):
+    """The two work together, which is what the operator asked for.
+
+    Someone can clear the daily average on a short week and still owe hours against
+    the week's expectation. Tying the Difference tint to the average tier would hide
+    exactly that case.
+    """
+    from wtr.core.model import DeptRow, MemberRow, Settings, WeeklyReport
+    from wtr.gui.preview import PreviewPane
+
+    # 8.00/day over 3 reportable days is 24.00 logged against 4.86 x 7 = 34.02
+    # expected: a healthy average and a real shortfall at the same time.
+    good_average_short_week = MemberRow(
+        "juggler", "SQA", {}, {}, 24.0, 4.86, 0.0, 3.0, 8.0, expected_hours=34.02)
+    surplus = MemberRow(
+        "ahead", "SQA", {}, {}, 40.0, 4.86, 0.0, 4.86, 8.23, expected_hours=34.02)
+    report = WeeklyReport(_report().window,
+                          [DeptRow("SQA", {}, 0.0, [good_average_short_week, surplus])],
+                          Settings())
+    pane = PreviewPane()
+    pane.show_report(report)
+
+    rows = {pane.cell_text(r, "Member"): r for r in range(pane.member_count())}
+    assert not pane.is_flagged(rows["juggler"]), "the average is above threshold"
+    assert pane.difference_is_flagged(rows["juggler"]), \
+        "a shortfall against the week's expectation must still show"
+    assert not pane.difference_is_flagged(rows["ahead"])
+
+
+def test_an_unknown_column_name_raises_rather_than_reading_the_last_one(qapp):
+    """A silent -1 indexes the LAST column in Python, so a typo would quietly read
+    Non-Billable Hours and fail somewhere unrelated."""
+    import pytest as _pytest
+
+    from wtr.gui.preview import member_column_index
+
+    with _pytest.raises(KeyError):
+        member_column_index("Nonexistent")
+    with _pytest.raises(KeyError):
+        member_column_index("Expected")        # matches two columns, not one
 
 
 # --- Departments tab ------------------------------------------------------

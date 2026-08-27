@@ -12,7 +12,7 @@ BRAND = "FF51639E"
 BRAND_DEEP = "FF3F4F82"
 
 LEAVE_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_type="solid")
-LEAVE_FONT = Font(color="FF9C5700")
+LEAVE_FONT = Font(color="FF9C5700")   # see AMBER_BG/AMBER_FG below
 
 HEADER_FILL = PatternFill(start_color=BRAND, end_color=BRAND, fill_type="solid")
 HEADER_FONT = Font(color="FFFFFFFF", bold=True)
@@ -61,15 +61,20 @@ TOTAL_FILL = PatternFill(start_color="FFBFCBE5", end_color="FFBFCBE5",
 # name that is free to change without notice.
 RED_BG = "FFFFC7CE"
 RED_FG = "FF9C0006"
+# Public for the same reason: the near-miss tier is drawn in the app and on the PDF
+# as well as in the workbook, and three hand-typed copies of "FFFFEB9C" is how the
+# three stop agreeing with each other.
+AMBER_BG = "FFFFEB9C"
+AMBER_FG = "FF9C5700"
 
 _RED_FILL = PatternFill(start_color=RED_BG, end_color=RED_BG, fill_type="solid")
 _RED_FONT = Font(color=RED_FG)
-_AMBER_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_type="solid")
-_AMBER_FONT = Font(color="FF9C5700")
+_AMBER_FILL = PatternFill(start_color=AMBER_BG, end_color=AMBER_BG, fill_type="solid")
+_AMBER_FONT = Font(color=AMBER_FG)
 _STRONG_FILL = PatternFill(start_color="FFFF8A8A", end_color="FFFF8A8A", fill_type="solid")
 _STRONG_FONT = Font(color="FF7F0000", bold=True)
-_YELLOW_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_type="solid")
-_YELLOW_FONT = Font(color="FF9C5700")
+_YELLOW_FILL = PatternFill(start_color=AMBER_BG, end_color=AMBER_BG, fill_type="solid")
+_YELLOW_FONT = Font(color=AMBER_FG)
 
 # How far below the threshold still counts as "nearly there" rather than short.
 # With the default threshold of 7.0 this is the 6.90-6.99 band the operator asked

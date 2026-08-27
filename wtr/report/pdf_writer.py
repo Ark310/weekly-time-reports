@@ -430,7 +430,7 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
             if short or close:
                 # The workbook's two tiers, in the same colours: red for a real
                 # shortfall, amber for the narrow band just below the threshold.
-                fill = brand.RED_BG if short else "FFFFEB9C"
+                fill = brand.RED_BG if short else brand.AMBER_BG
                 painter.setPen(QColor("#00000000"))
                 painter.setBrush(QColor(f"#{fill[2:]}"))
                 painter.drawRect(QRect(0, y, width, row_h))
@@ -439,7 +439,7 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
             if short:
                 painter.setPen(QColor(f"#{brand.RED_FG[2:]}"))
             elif close:
-                painter.setPen(QColor("#9C5700"))
+                painter.setPen(QColor(f"#{brand.AMBER_FG[2:]}"))
             else:
                 painter.setPen(QColor("#1a1a1a"))
             _draw_row(painter, (

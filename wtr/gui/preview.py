@@ -36,12 +36,57 @@ if TYPE_CHECKING:                       # pragma: no cover - typing only
 NA = "N/A"
 ALL_DEPARTMENTS = "All departments"
 
+
+def _tint(item, background: str, foreground: str) -> None:
+    item.setBackground(QBrush(QColor(background)))
+    item.setForeground(QBrush(QColor(foreground)))
+
 # (heading, initial pixel width). Names need room; numbers do not.
+#
+# The headings are the WORKBOOK'S OWN, word for word, and the newlines are there so
+# they wrap to two lines instead of setting each column to the width of its sentence.
+# Two things depend on the exact wording:
+#   * The operator reads this grid and the sheet side by side. Different names for
+#     the same figure is the kind of small mismatch that costs a phone call.
+#   * Ctrl+C copies the header row too, and gridcopy flattens newlines back to
+#     spaces -- so a paste into Excel arrives under the sheet's real headings.
+# Probe helpers resolve a column by unique prefix, so `cell_text(row, "Average")`
+# keeps working without repeating the whole sentence at every call site.
 MEMBER_COLUMNS: tuple[tuple[str, int], ...] = (
-    ("Member", 170), ("Department", 170), ("Grand Total", 100),
-    ("Regular Days", 100), ("Absent days", 100), ("Days Reported", 110),
-    ("Average", 90), ("Billable", 90), ("Non-Billable", 110),
+    ("Member", 150),
+    ("Department", 150),
+    ("Grand\nTotal", 90),
+    ("Total Work days\nthis week", 105),
+    ("Approved Absent\ndays for the Week", 120),
+    ("Expected Work Days\nfor the Week", 125),
+    ("Expected Hours\nfor the Week", 110),
+    ("Actual Hours put\nin this Week", 115),
+    ("Difference", 90),
+    ("Average Daily\nRecorded Hours", 115),
+    ("Billable\nHours", 90),
+    ("Non-Billable\nHours", 100),
 )
+# Flattened, for lookups and for anything that needs the real heading text.
+MEMBER_COLUMN_NAMES: tuple[str, ...] = tuple(
+    name.replace("\n", " ") for name, _ in MEMBER_COLUMNS)
+
+
+def member_column_index(name: str) -> int:
+    """Column index for `name`: an exact heading, or an unambiguous prefix of one.
+
+    Raises rather than returning -1. A silent -1 indexes the LAST column in Python,
+    so a mistyped name would quietly read Non-Billable Hours and the resulting test
+    failure would point anywhere but here.
+    """
+    flat = name.replace("\n", " ")
+    if flat in MEMBER_COLUMN_NAMES:
+        return MEMBER_COLUMN_NAMES.index(flat)
+    matches = [i for i, heading in enumerate(MEMBER_COLUMN_NAMES)
+               if heading.startswith(flat)]
+    if len(matches) == 1:
+        return matches[0]
+    raise KeyError(
+        f"{name!r} matches {len(matches)} columns of {MEMBER_COLUMN_NAMES}")
 DEVIATION_COLUMNS: tuple[tuple[str, int], ...] = (
     ("Kind", 200), ("Subject", 220), ("Detail", 700),
 )
@@ -168,14 +213,27 @@ class PreviewPane(QWidget):
     # ----------------------------------------------------------------- filling
 
     def _fill_members(self, members, threshold: float) -> None:
+        from wtr.report import brand
+
+        near_miss = threshold - brand.NEAR_MISS_BAND
+        difference_column = member_column_index("Difference")
         self.members.setRowCount(len(members))
         for row, member in enumerate(members):
             average = member.average
-            flagged = average is not None and average < threshold
+            # The workbook's two tiers, and the same boundaries: red is more than
+            # NEAR_MISS_BAND below the threshold, amber is the narrow band just
+            # under it. One tier here and two in the sheet would mean the operator
+            # sees a different set of names on screen than in the file they send on.
+            short = average is not None and average < near_miss
+            close = average is not None and near_miss <= average < threshold
             values = (
                 member.username, member.department,
                 f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
                 f"{member.absent_days:.2f}", f"{member.days_reported:.2f}",
+                f"{member.expected_hours:,.2f}", f"{member.actual_hours:,.2f}",
+                # Signed, like column N: without the sign a surplus is
+                # indistinguishable from a figure nothing was compared against.
+                f"{member.difference:+,.2f}",
                 # A fully absent member is N/A, never 0.00 -- a zero reads as
                 # "logged nothing" and invites a wrong conversation about someone
                 # who was on approved leave.
@@ -190,9 +248,16 @@ class PreviewPane(QWidget):
                     # which would mask a real one.
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight
                                           | Qt.AlignmentFlag.AlignVCenter)
-                if flagged:
-                    item.setBackground(QBrush(QColor(palette.RED_FLAG_BG)))
-                    item.setForeground(QBrush(QColor(palette.RED_FLAG_FG)))
+                if short:
+                    _tint(item, palette.RED_FLAG_BG, palette.RED_FLAG_FG)
+                elif close:
+                    _tint(item, palette.AMBER_FLAG_BG, palette.AMBER_FLAG_FG)
+                # Independent of the average tiers: someone can be above the
+                # threshold on a short week and still owe hours against it, and
+                # that is exactly the pair the operator wanted working together.
+                if column == difference_column and member.difference < 0 \
+                        and not short:
+                    _tint(item, palette.RED_FLAG_BG, palette.RED_FLAG_FG)
                 self.members.setItem(row, column, item)
 
     def _fill_summary(self, members, report: WeeklyReport) -> None:
@@ -246,16 +311,23 @@ class PreviewPane(QWidget):
         return self.members.rowCount()
 
     def cell_text(self, row: int, column_name: str) -> str:
-        names = [name for name, _ in MEMBER_COLUMNS]
-        item = self.members.item(row, names.index(column_name))
+        item = self.members.item(row, member_column_index(column_name))
         return "" if item is None else item.text()
 
+    def _tint_of(self, row: int, column_name: str) -> str:
+        item = self.members.item(row, member_column_index(column_name))
+        return "" if item is None else item.background().color().name().lower()
+
     def is_flagged(self, row: int) -> bool:
-        names = [name for name, _ in MEMBER_COLUMNS]
-        item = self.members.item(row, names.index("Average"))
-        if item is None:
-            return False
-        return item.background().color().name().lower() == palette.RED_FLAG_BG
+        """Red on the average: a real shortfall, not a near miss."""
+        return self._tint_of(row, "Average Daily") == palette.RED_FLAG_BG
+
+    def is_near_miss(self, row: int) -> bool:
+        """Amber on the average: below the threshold but within NEAR_MISS_BAND."""
+        return self._tint_of(row, "Average Daily") == palette.AMBER_FLAG_BG
+
+    def difference_is_flagged(self, row: int) -> bool:
+        return self._tint_of(row, "Difference") == palette.RED_FLAG_BG
 
 
 class _SlackTable(QTableWidget):
@@ -337,6 +409,12 @@ def _table(columns: tuple[tuple[str, int], ...]) -> QTableWidget:
     # _SlackTable does the distributing -- see its docstring for why Qt's own
     # Stretch mode cannot.
     header.setStretchLastSection(False)
+    # Room for a two-line heading. Qt sizes a header to ONE line of text and then
+    # clips, so an embedded newline in a label is invisible without this: the wrapped
+    # headings would simply lose their second line, and the column would read
+    # "Total Work days" with no indication that anything was missing.
+    if any("\n" in name for name, _ in columns):
+        header.setMinimumHeight(header.fontMetrics().height() * 2 + 14)
     # Scroll rather than squash when the window is narrower than the columns.
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)

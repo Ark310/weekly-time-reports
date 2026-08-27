@@ -57,6 +57,10 @@ BRAND_DEEP = css_hex(brand.BRAND_DEEP)
 # renders it in.
 RED_FLAG_BG = css_hex(brand.RED_BG)
 RED_FLAG_FG = css_hex(brand.RED_FG)
+# The near-miss tier: an average below the threshold but within 0.1 of it. Same
+# pair-not-a-colour reasoning as the red above.
+AMBER_FLAG_BG = css_hex(brand.AMBER_BG)
+AMBER_FLAG_FG = css_hex(brand.AMBER_FG)
 
 
 def stylesheet() -> str:
