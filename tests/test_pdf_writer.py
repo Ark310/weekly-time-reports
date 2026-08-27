@@ -229,6 +229,14 @@ print("NOTE_OMITTED=%s" % ("renamed in the portal" not in whole))
 print("NO_APPENDIX_B=%s" % ("Appendix B" not in whole))
 print("EXPECTED_HEADING=%s" % ("Expected" in whole))
 print("NO_DEPARTMENT_HEADING=%s" % ("Department" not in grid))
+print("DIFF_HEADING=%s" % ("Diff" in grid))
+# Every member row must show a signed difference. oakes logged 13.60 against an
+# expectation of 34.02, so the shortfall is -20.42 and MUST carry its minus sign:
+# an unsigned column cannot be read at all -- 20.42 looks like a surplus.
+print("SIGNED_SHORTFALL=%s" % ("-20.42" in grid))
+print("DIFF_IN_GLOSSARY=%s" % ("Diff - Difference" in whole))
+print("BOXES_IN_GLOSSARY=%s" % ("The boxes" in whole))
+print("TWO_TIER_GLOSSARY=%s" % ("The red and amber rows" in whole))
 
 clean = sample_report()
 clean.deviations.clear()
@@ -278,3 +286,126 @@ def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
         "the Department column is back, and it is what clipped the others"
     assert facts["CLEAN_HAS_GLOSSARY"] == "True", \
         "the glossary is unconditional -- it explains the grid, not the flags"
+    assert facts["DIFF_HEADING"] == "True", \
+        "the Difference column is missing from the grid"
+    assert facts["SIGNED_SHORTFALL"] == "True", \
+        "the difference lost its sign; an unsigned shortfall reads as a surplus"
+    assert facts["DIFF_IN_GLOSSARY"] == "True"
+    assert facts["BOXES_IN_GLOSSARY"] == "True", \
+        "the team boxes are undocumented, so a reader must guess what they mean"
+    assert facts["TWO_TIER_GLOSSARY"] == "True", \
+        "the glossary still describes one flag tier where the grid draws two"
+
+
+# --- the workbook's Difference column, on the page -------------------------
+
+def test_the_pdf_grid_matches_the_workbooks_column_order():
+    """The two documents are read side by side, so they must scan the same way.
+
+    Order only -- the headings are abbreviated on the page because the workbook's
+    full wording ("Expected Work Days for the Week") cannot be a column heading on
+    A4 at a readable size. Appendix A carries the long form.
+    """
+    from wtr.report.pdf_writer import MEMBER_COLUMNS
+
+    assert [h for h, _, _ in MEMBER_COLUMNS] == [
+        "Member", "Total", "Reg", "Abs", "Rep", "Expected", "Diff", "Avg/day",
+        "Billable", "Non-bill"]
+
+
+def test_the_difference_is_actual_minus_expected_so_a_surplus_is_positive():
+    from wtr.report.pdf_writer import _difference, _signed
+
+    class Short:
+        days_reported, grand_total, expected_hours = 4.86, 31.60, 34.02
+
+    class Over:
+        days_reported, grand_total, expected_hours = 4.86, 40.00, 34.02
+
+    assert _difference(Short(), 7.0) == pytest.approx(-2.42)
+    assert _difference(Over(), 7.0) == pytest.approx(5.98)
+    assert _signed(-2.42) == "-2.42"
+    assert _signed(5.98) == "+5.98", "a surplus must be visibly positive"
+    assert _signed(0.0) == "+0.00"
+
+
+def test_expected_hours_prefers_the_engines_own_figure():
+    """One number, one source. The workbook formula, this page and the app used to
+    derive it independently, which is two derivations too many."""
+    from wtr.report.pdf_writer import _expected_hours
+
+    class Stamped:
+        days_reported, expected_hours = 4.86, 99.0
+
+    assert _expected_hours(Stamped(), 7.0) == 99.0
+
+    class Legacy:                       # built without the field, e.g. an old fixture
+        days_reported = 4.86
+    assert _expected_hours(Legacy(), 7.0) == pytest.approx(34.02)
+
+
+def test_the_glossary_explains_every_abbreviated_heading():
+    """A reader who does not know the sheet is the whole audience for the appendix.
+
+    Checks coverage rather than wording: every abbreviated column heading has to be
+    findable in the glossary, or the abbreviation is just noise on the page.
+    """
+    from wtr.report.pdf_writer import GLOSSARY, MEMBER_COLUMNS
+
+    text = " ".join(term for term, _ in GLOSSARY)
+    for heading, _, _ in MEMBER_COLUMNS:
+        if heading in ("Member", "Total"):
+            continue                    # self-explanatory, and deliberately not padded
+        assert heading in text, f"{heading} is abbreviated but never explained"
+
+
+def test_each_team_is_boxed_on_the_page(tmp_path):
+    """The boxes are what let someone tell the teams apart without reading names.
+
+    Counted from the drawing operations rather than the rendered pixels: one closed
+    rectangle per department at the brand's outline width. Qt gives no way to ask a
+    finished PDF "was there a rectangle here", so the painter is recorded instead.
+    """
+    from PySide6.QtCore import QRect
+
+    from wtr.report import pdf_writer
+    from test_excel_writer import sample_report
+
+    report = sample_report()
+    drawn: list[QRect] = []
+    real = pdf_writer.__dict__.get("_paint_members")
+    assert real is not None
+
+    class Recorder:
+        """Wraps the painter and notes every drawRect that is a 2px outline."""
+
+        def __init__(self, inner):
+            self._inner = inner
+            self._width = 0
+
+        def setPen(self, pen):
+            self._width = getattr(pen, "width", lambda: 0)()
+            return self._inner.setPen(pen)
+
+        def drawRect(self, rect):
+            if self._width == 2:
+                drawn.append(QRect(rect))
+            return self._inner.drawRect(rect)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def wrapper(painter, writer, rpt, width, y):
+        return real(Recorder(painter), writer, rpt, width, y)
+
+    monkey = pdf_writer._paint_members
+    pdf_writer._paint_members = wrapper
+    try:
+        pdf_writer.write_pdf(report, tmp_path / "boxed.pdf")
+    finally:
+        pdf_writer._paint_members = monkey
+
+    assert len(drawn) == len(report.departments), \
+        f"expected one box per department, got {len(drawn)}"
+    for rect in drawn:
+        assert rect.height() > 0 and rect.width() > 0

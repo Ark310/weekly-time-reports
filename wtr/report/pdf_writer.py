@@ -42,19 +42,24 @@ MEMBER_COLUMNS: tuple[tuple[str, float, str], ...] = (
     #
     # No Department column: it repeated the department band's own text on every
     # single row and spent ~17% of the page width doing it, which is what left the
-    # remaining columns too narrow and clipping. Column order follows the workbook
-    # so the two read the same way -- Total (H), Regular Days (I), Absent (J),
-    # Days Reported (K), Expected Hours (L), Average (M), then the billable split
-    # (U, V).
+    # remaining columns too narrow and clipping.
+    #
+    # Column ORDER follows the workbook so the two documents read the same way --
+    # Total (H), Total Work days (I), Approved Absent (J), Expected Work Days (K),
+    # Expected Hours (L), Difference (N), Average (O), billable split (W, X). The
+    # headings are abbreviated because a page is not a spreadsheet: the workbook's
+    # "Number of Non Compliant weeks in Past 4 weeks" cannot be a column heading on
+    # A4 at a readable size, and Appendix A carries the full wording for every one.
     ("Member", 3.0, "l"),
     ("Total", 1.15, "r"),
-    ("Reg", 0.85, "r"),
-    ("Abs", 0.85, "r"),
-    ("Rep", 0.85, "r"),
-    ("Expected", 1.2, "r"),
-    ("Avg/day", 1.15, "r"),
-    ("Billable", 1.2, "r"),
-    ("Non-bill", 1.2, "r"),
+    ("Reg", 0.8, "r"),
+    ("Abs", 0.8, "r"),
+    ("Rep", 0.8, "r"),
+    ("Expected", 1.15, "r"),
+    ("Diff", 1.0, "r"),
+    ("Avg/day", 1.1, "r"),
+    ("Billable", 1.15, "r"),
+    ("Non-bill", 1.15, "r"),
 )
 
 GLOSSARY: tuple[tuple[str, str], ...] = (
@@ -69,12 +74,23 @@ GLOSSARY: tuple[tuple[str, str], ...] = (
     ("Expected",
      "Days Reported multiplied by the standard working day, so approved leave and "
      "holidays lower the expectation rather than making someone look short."),
+    ("Diff - Difference",
+     "Actual hours minus Expected, so a surplus is positive and only a shortfall "
+     "is negative. This is the workbook's column N, on the same sign convention: "
+     "positive is good and is never flagged."),
     ("Avg/day",
      "Total hours divided by Days Reported. Shown as N/A when there were no "
      "reportable days at all."),
-    ("The red rows",
-     "An average below the configured threshold. It is a prompt to look, not a "
-     "conclusion: hours entered after this report ran do not appear in it."),
+    ("The red and amber rows",
+     "Red is an average more than 0.1 below the threshold; amber is the narrow "
+     "band just under it, close enough that chasing it would be noise. Both are a "
+     "prompt to look, not a conclusion: hours entered after this report ran do not "
+     "appear in it, which on a measured week accounted for every apparent shortfall "
+     "but one."),
+    ("The boxes",
+     "Each team is drawn inside its own box, with the team's own totals on the "
+     "shaded band at the top of it. Everything inside a box belongs to that "
+     "team."),
     ("Billable / Non-bill",
      "Split from each entry's BILLABLE flag. The DONOT_BILL column is empty on "
      "every row the portal returns and is deliberately unused."),
@@ -278,8 +294,27 @@ def _expected_hours(member, standard_hours: float) -> float:
     The workbook computes K = MAX(Regular Days - Absent, 0) and L = K x standard
     hours, so leave and holidays reduce the expectation rather than making someone
     look short for being legitimately away. `days_reported` is that same K.
+
+    Prefers the value the engine already computed and stamped on the member, and
+    recomputes only for a member built without one. Three places used to derive
+    this independently -- the workbook formula, this function and the app -- and
+    three derivations of one number is two too many.
     """
+    stored = getattr(member, "expected_hours", 0.0)
+    if stored:
+        return stored
     return member.days_reported * standard_hours
+
+
+def _difference(member, standard_hours: float) -> float:
+    """The workbook's column N: actual minus expected, so a surplus is positive."""
+    return member.grand_total - _expected_hours(member, standard_hours)
+
+
+def _signed(value: float) -> str:
+    """"+2.40" / "-2.42". The sign is the whole information content of the column:
+    without it a positive difference looks like a figure nothing was compared to."""
+    return f"{value:+,.2f}"
 
 
 def _draw_row(painter, values, widths, y: int, row_h: int) -> None:
@@ -309,7 +344,7 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
     to clip.
     """
     from PySide6.QtCore import QRect, Qt
-    from PySide6.QtGui import QColor, QFont
+    from PySide6.QtGui import QColor, QFont, QPen
 
     page_bottom = writer.pageLayout().paintRectPixels(RESOLUTION).height()
     widths = _column_widths(width)
@@ -317,6 +352,22 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
     settings = report.settings_used
     threshold = settings.red_threshold if settings is not None else 7.0
     standard_hours = settings.standard_hours if settings is not None else 7.0
+    near_miss = threshold - brand.NEAR_MISS_BAND
+
+    def box(top: int, bottom: int) -> None:
+        """Outline one team's block, matching the workbook's department border.
+
+        Drawn AFTER the rows so the outline sits on top of the band fill and the
+        red row fills rather than being painted over by them. A box closed at a
+        page break and reopened on the next page is deliberate: a single rectangle
+        spanning a page boundary cannot be drawn, and a box left unclosed at the
+        foot of a page reads as a team that continues into the margin.
+        """
+        if bottom <= top:
+            return
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(f"#{brand.BRAND_DEEP[2:]}"), 2))
+        painter.drawRect(QRect(0, top, width, bottom - top))
 
     def header_row(top: int) -> int:
         painter.setPen(QColor("#ffffff"))
@@ -336,10 +387,17 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
         painter.setPen(QColor("#ffffff"))
         per_head = dept.per_head_average
         expected = sum(_expected_hours(m, standard_hours) for m in dept.members)
+        # The band shows a team-level Difference where the workbook's department row
+        # leaves N blank. The two are consistent rather than contradictory: the
+        # workbook's department row carries no Expected Hours either, so there is
+        # nothing there for a gap to be measured against, whereas this band already
+        # shows Expected -- and total actual against total expected is exactly the
+        # figure a summary page exists to give.
         _draw_row(painter, (
             f"{dept.name}  ({dept.team_count})",
             f"{dept.grand_total:,.2f}", "", "", "",
             f"{expected:,.2f}",
+            _signed(dept.grand_total - expected),
             NA if per_head is None else f"{per_head:.2f}",
             f"{dept.billable_hours:,.2f}", f"{dept.nonbillable_hours:,.2f}",
         ), widths, top, row_h)
@@ -353,39 +411,50 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
         if y + row_h * 2 > page_bottom - 40:
             writer.newPage()
             y = header_row(0)
+        block_top = y
         y = department_band(y, dept)
 
         painter.setFont(QFont("Segoe UI", 9))
         for member in dept.members:
             if y + row_h > page_bottom - 40:
+                box(block_top, y)                 # close this page's box first
                 writer.newPage()
                 y = header_row(0)
+                block_top = y
                 y = department_band(y, dept)      # a split table stays labelled
                 painter.setFont(QFont("Segoe UI", 9))
 
             average = member.average
-            flagged = average is not None and average < threshold
-            if flagged:
+            short = average is not None and average < near_miss
+            close = average is not None and near_miss <= average < threshold
+            if short or close:
+                # The workbook's two tiers, in the same colours: red for a real
+                # shortfall, amber for the narrow band just below the threshold.
+                fill = brand.RED_BG if short else "FFFFEB9C"
                 painter.setPen(QColor("#00000000"))
-                painter.setBrush(QColor(f"#{brand.RED_BG[2:]}"))
+                painter.setBrush(QColor(f"#{fill[2:]}"))
                 painter.drawRect(QRect(0, y, width, row_h))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
 
-            painter.setPen(QColor(f"#{brand.RED_FG[2:]}") if flagged
-                           else QColor("#1a1a1a"))
+            if short:
+                painter.setPen(QColor(f"#{brand.RED_FG[2:]}"))
+            elif close:
+                painter.setPen(QColor("#9C5700"))
+            else:
+                painter.setPen(QColor("#1a1a1a"))
             _draw_row(painter, (
                 member.username,
                 f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
                 f"{member.absent_days:.2f}", f"{member.days_reported:.2f}",
                 f"{_expected_hours(member, standard_hours):,.2f}",
+                _signed(_difference(member, standard_hours)),
                 NA if average is None else f"{average:.2f}",
                 f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
             ), widths, y, row_h)
             y += row_h
 
-        painter.setPen(QColor("#d8dbe6"))
-        painter.drawLine(0, y, width, y)
-        y += 10
+        box(block_top, y)
+        y += 12
     return y
 
 
