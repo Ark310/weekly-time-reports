@@ -24,6 +24,17 @@ def test_samples_cover_the_weeks_we_have_workbooks_for():
     known_sheet_names = {s.sheet for s in SAMPLES}
     registered = {s.workbook.resolve() for s in SAMPLES}
 
+    # Hand-edited LAYOUT SPECS, not samples of produced output. The replay harness
+    # reads fixed column letters (column 13 = the average), and this workbook moves
+    # the average to O to make room for "Actual Hours put in this Week" and
+    # "Difference" -- so replaying it would compare the wrong column and report a
+    # difference that is really a layout change. It becomes a SampleWeek once the
+    # harness reads columns by header name instead of by letter.
+    layout_specs = {
+        (SAMPLE_ROOT / "Contoso Time Ledger 08-17 to 08-22 with Edits and "
+                       "New Columns.xlsx").resolve(),
+    }
+
     candidates: set[Path] = set()
     for path in SAMPLE_ROOT.rglob("*.xlsx"):
         try:
@@ -34,7 +45,7 @@ def test_samples_cover_the_weeks_we_have_workbooks_for():
             candidates.add(path.resolve())
         wb.close()
 
-    missing = candidates - registered
+    missing = candidates - registered - layout_specs
     assert not missing, \
         f"workbook(s) with a General-Report-style sheet but no SampleWeek: {missing}"
     assert all(s.monday.weekday() == 0 for s in SAMPLES)

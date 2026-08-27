@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -119,7 +119,25 @@ class AppState:
         CLI would then fail with "No username configured".
         """
         _config.save({**_config.load(), **self.settings_fields()})
-        return _save_roster(self.roster, path)
+        return _save_roster(self._roster_with_selection_applied(), path)
+
+    def _roster_with_selection_applied(self) -> list[RosterEntry]:
+        """The roster with `included` brought into line with `selected`.
+
+        This deliberately CHANGES an earlier design decision, and the reason is
+        worth recording. `selected` was a per-run adjustment and `included` the
+        persisted default, so ticking somebody in the People tree was transient by
+        design. In practice that meant pressing "Save roster & selection" and
+        finding the ticks back where they were on the next launch -- reported as
+        "the save button doesn't work" and "my roster changes go away and I have to
+        start over again".
+
+        A Save button has to mean "make what I am looking at the default". The tick
+        is still transient until Save is pressed, which is the honest reading of a
+        button that says Save.
+        """
+        return [replace(entry, included=entry.username in self.selected)
+                for entry in self.roster]
 
     def settings_fields(self) -> dict[str, object]:
         """The Settings fields in the flat, JSON-friendly shape config.py stores.

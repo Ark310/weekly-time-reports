@@ -10,7 +10,9 @@ that imports PySide6) gets a chance to import it first.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -75,13 +77,22 @@ def _no_modal_dialogs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _close_widgets_after_each_test():
+def _close_widgets_after_each_test(_never_touch_the_real_home):
     """Destroy every top-level widget a test created, while the QApplication is
     still alive.
 
     Qt destroys C++ objects in an order Python's garbage collector does not
     control, so widgets surviving until interpreter shutdown are torn down after
     the QApplication has gone -- which segfaults.
+
+    Depends on `_never_touch_the_real_home` purely for ORDERING, and the argument
+    must stay even though it is unused. Same-scope autouse fixtures are set up in
+    declaration order and finalised in reverse, so without this dependency the home
+    patch was undone BEFORE the widgets closed -- and `MainWindow.closeEvent` saves
+    the roster. Closing a window whose state had been loaded from an empty temp home
+    therefore wrote the 57-entry seed over the operator's real 80-member roster,
+    which is precisely how it was destroyed. Requesting the fixture makes the patch
+    outlive every close() below.
     """
     yield
     app = QApplication.instance()
@@ -102,3 +113,61 @@ def _close_widgets_after_each_test():
     for widget in list(top_level()):
         widget.close()
     app.processEvents()
+
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_home(tmp_path, monkeypatch):
+    """Point `Path.home()` at a temp directory for EVERY test in the suite.
+
+    This is damage control for something that actually happened. `test_cli.py` had
+    its own `isolated_home` fixture, but a test in `test_gui_widgets.py` called
+    `config_store.save()` and `cli.run()` -- which do `save_roster()` on every run --
+    with the REAL home in place. It overwrote the operator's live
+    `~/.contoso/wtr_settings.json` (their email recipients became the test's
+    "user@contoso.example") and their hand-curated 80-member roster, 29 exclusions and all.
+    They lost that work twice and had to redo it.
+
+    Per-module isolation was never enough: any new test, in any file, that reaches a
+    store function is one forgotten fixture away from doing it again. This makes the
+    real store unreachable from the suite by construction, so the mistake cannot be
+    repeated. A test that genuinely needs to see real data must read it explicitly
+    rather than rely on `Path.home()`.
+    """
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_store_must_survive_the_suite():
+    """Fail the run if anything in it wrote to the operator's real `~/.contoso`.
+
+    `_never_touch_the_real_home` is the guard; this is the alarm on the guard. It
+    exists because the guard was silently defeated once already -- by fixture
+    teardown ORDER, not by a missing patch -- and the only evidence was the
+    operator discovering their curated roster replaced by the seed, days of work
+    gone, twice.
+
+    A hash comparison catches that in the same run that causes it. The real home is
+    captured through `Path.home.__func__`, before any test can patch it, and the
+    check reports rather than restores: silently putting the file back would hide
+    the very bug this is here to surface.
+    """
+    real_home = Path(*Path.home().parts)          # resolved now, while unpatched
+    store = real_home / ".contoso"
+    watched = ("wtr_roster.json", "wtr_settings.json")
+
+    def snapshot() -> dict[str, str | None]:
+        return {
+            name: (hashlib.sha256((store / name).read_bytes()).hexdigest()
+                   if (store / name).is_file() else None)
+            for name in watched
+        }
+
+    before = snapshot()
+    yield
+    changed = [name for name, digest in snapshot().items() if digest != before[name]]
+    if changed:                                   # pragma: no cover - the alarm
+        pytest.fail(
+            "The test suite modified the real store at "
+            f"{store}: {', '.join(changed)}. Some test reached a store function "
+            "with the real Path.home() in place -- see _never_touch_the_real_home "
+            "and its ordering dependency in _close_widgets_after_each_test.",
+            pytrace=False)
