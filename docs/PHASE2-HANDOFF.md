@@ -70,26 +70,71 @@ the *model* value; nothing asserted what the rendered formula evaluates to.
 
 ## Open items, carried forward with rulings
 
-**Parked (real, non-blocking):**
+*Reviewed and closed out in v0.0.11 (2026-08-27). What remains below needs someone
+other than the code to decide it.*
 
-- **Conditional-format priority collision.** `brand.py` pins `priority=1/2` on the R range,
-  which now duplicates the auto-numbered priorities on the M and O:Q ranges. Non-functional
-  today — those ranges never share a cell, so Excel never arbitrates — but it violates the
-  OOXML unique-priority convention and could drift if a user reorders rules in Excel's Manage
-  Rules dialog. Fix by computing max-existing-priority + 1/+2.
-- **`_dates_in` is still unbounded.** `_touches_window` gates only the deviation appends; the
-  per-day expansion loop is ungated. A `to_date = 2099` walks ~27,000 days, four times per
-  report (~12 ms). Not a correctness bug. Iterate the six window dates instead.
-- **History-`N/A` residual.** `not user_hours and not user_absences` cannot distinguish "no
-  data for this week" from "employed, present, logged nothing". Both become `N/A` and drop out
-  of R, so three idle prior weeks hide the pattern R exists to surface. Documented in the
-  docstring and flagged on the Validation tab. **Fixing properly needs the pull's real coverage
-  dates** — pass them as a keyword-only argument with a default, so no interface breaks.
-- **Unknown-user deviation keying.** `hours_grid` aggregates unresolved names on raw case while
-  resolution lowercases, so `Nolan` and `nolan` produce two deviations for one person. No hours
-  lost.
-- **Minor test gaps:** no test asserts the location filter on the `Working Day` path; no test
-  for two Working Day entries deduping on one date; no test for `DeptRow(members=[])`.
+**Closed:**
+
+- ~~Conditional-format priority collision.~~ Fixed in v0.0.7 by
+  `_renumber_conditional_priorities`, which sorts by existing priority (a stable
+  sort, so pinned precedence survives) and renumbers sequentially. It turned out
+  not to be cosmetic at all: duplicate priorities are what made Excel demand a
+  repair before opening the workbook.
+- ~~`_dates_in` is still unbounded.~~ Closed in v0.0.11. It now walks the six
+  window dates and asks which the record spans, instead of walking the record and
+  discarding the rest. A `to_date` typo of 2099 cost ~27,000 iterations four times
+  per report to reach the same six-date answer; it now costs six comparisons.
+- ~~Unknown-user deviation keying.~~ Closed in v0.0.11. The tally keys on the
+  casefolded name and reports the first spelling seen, so `Nolan` and `nolan` are
+  one deviation carrying all the hours. Two half-deviations was worse than it
+  sounds: the figure that decides whether an unrostered person is worth chasing was
+  wrong in both of them.
+- ~~Minor test gaps.~~ Closed in v0.0.11: the location filter on the `Working Day`
+  path, two `Working Day` entries deduping on one date, and `DeptRow(members=[])`
+  all have tests. The Working Day filter is the Simcoe Day failure in the opposite
+  direction — a leak there credits everyone with a day another location worked.
+- ~~Split `wtr/core/metrics.py`.~~ Done: per-member math stayed in `metrics.py`
+  (147 lines) and rollup orchestration moved to `assemble.py`.
+- ~~Have the replay compare the rendered workbook.~~ Done:
+  `rendered_member_values()` reads emitted cells, which is how the unfloored
+  `=I-J` was caught. v0.0.11 taught it that the legacy sheets and the current
+  writer use different letters for the same quantities.
+
+**Still parked, with reasons:**
+
+- **History-`N/A` residual.** `not user_hours and not user_absences` cannot
+  distinguish "no data for this week" from "employed, present, logged nothing".
+  Both become `N/A` and drop out of the non-compliance count, so three idle prior
+  weeks hide the pattern that column exists to surface. **Fixing this properly
+  needs the pull's real coverage dates**, which the engine is not given — inventing
+  an answer without them would replace an honest `N/A` with a confident wrong
+  number. Documented in the docstring and listed on the Validation tab.
+
+**Needs a decision from the operator, not from the code:**
+
+- **~89.6 hours from members with `included=False`.** They are excluded from every
+  department, the Grand Total *and* the company-wide figure. Either give them a
+  department and include them, or confirm the exclusion is deliberate. The tool
+  reports them as a deviation on every run so the number is never silently lost.
+- **Simcoe Day, and `holiday_locations`.** Simcoe Day (2026-08-03) is location
+  `Onshore` while `holiday_locations` is `['Karachi', 'Offshore']`, so it was not
+  taken off Regular Days on the Monday of a reported week. If onshore staff had the
+  day off, their baseline for that week is wrong and they read as under-reporting.
+  A settings decision. Since v0.0.11 the Rules tab lists such holidays and labels
+  them "not in your holiday locations" rather than hiding them, so the question is
+  now visible in the app instead of only in this document.
+- **Blank `DURATION` in the portal's time-entry form.** Each blank contributes 0.0,
+  so an affected week reads lower than it was, and the blanks concentrate in
+  `Analysis` (49.4% of blanks against 25.6% of rows). The durable fix is making the
+  field required in the portal, which is not ours to change.
+- **Late entries, and whether Monday's report should be re-checked.** The report is
+  run on Monday for the prior week, and hours entered afterwards do not appear in
+  it. Measured on a real week: of five apparent shortfalls, **four were exactly
+  this** — 19.86 hours across 5 person-days, 4 of them on the same Friday. Every
+  surface now says so in words (the PDF's Appendix A, the Flags sheet, the app),
+  which is the honest half. The other half — re-running or re-checking on, say,
+  Wednesday — is a process choice about which number is the official one, and that
+  is the operator's call to make.
 
 **Recommended before Phase 2 builds on the engine:**
 
@@ -139,9 +184,10 @@ Kept because each was wrong in a way that would recur:
 - `docs/superpowers/plans/2026-07-29-wtr-v001-phase1-engine.md` — the Phase 1 plan, kept in
   sync with the shipped code.
 
-**One spec correction outstanding:** §6's formula table still shows `K` as `=I4-J4`, which
-contradicted §5's `max(I − J, 0)` and caused the Critical. The code is now correct; the table
-should be updated to `=MAX(I4-J4,0)`.
+**Spec correction, applied:** §6's formula table showed `K` as `=I4-J4`, which
+contradicted §5's `max(I − J, 0)` and caused the Critical. The code has been correct since
+Phase 1 and the table now reads `=MAX(I4-J4,0)`. As of v0.0.11 the spec's column table is
+superseded by the operator's 24-column layout — see the v0.0.11 notes for the A–X mapping.
 
 ---
 
@@ -794,3 +840,191 @@ convenience beside the real workbook.
 * The heading read "352 flag(s)" above a 231-row table. It now reports both, since
   the per-signal summary counts flags while the grid shows rows, and two numbers
   that disagree with no explanation read as a bug.
+
+
+# v0.0.11 — the operator's 24-column layout, everywhere (2026-08-27)
+
+The workbook, the PDF and the app were rebuilt onto the layout from the
+hand-edited sample, `Contoso Time Ledger 08-17 to 08-22 with Edits and New
+Columns.xlsx`, confirmed column by column before any of it was written.
+
+## The roster was being destroyed by the test suite
+
+Two separate bugs, both of which showed up to the operator as "my roster changes
+go away and I have to start over again".
+
+**The Save button did not persist the selection.** `selected` was per-run state and
+`included` the persisted default, deliberately kept apart — but a Save button has to
+mean "make what I am looking at the default", so `save()` now brings `included` into
+line with `selected`.
+
+**The test suite overwrote `~/.contoso/wtr_roster.json`.** The home-isolation
+fixture was correct; its **teardown order** was not. Same-scope autouse fixtures are
+finalised in reverse declaration order, so the `Path.home()` patch was undone
+*before* `_close_widgets_after_each_test` closed its widgets — and `closeEvent` saves
+the roster. A window whose state had been loaded from an empty temp home therefore
+wrote the 57-entry seed over an 80-member curated roster, 29 exclusions and all.
+
+Verified by mutation: dropping the new ordering dependency reproduces 80 → 57
+exactly, on `test_a_failed_save_on_close_does_not_trap_the_user_in_the_app`.
+
+A session-scoped canary now hashes the real store before and after every run and
+fails the suite if it changed, so a future fixture mistake surfaces in the run that
+causes it rather than as lost work days later.
+
+## Two new columns, inserted mid-sheet
+
+```
+M  Actual Hours put in this Week  =SUM(B:G)
+N  Difference                     =(L-M)*-1
+```
+
+`N` is signed so a **surplus reads positive** and only a shortfall goes red. The
+plain subtraction (expected minus actual) puts the better outcome in the red, which
+is the wrong way round for a column whose rule fires below zero — and it is exactly
+the kind of thing that gets "simplified" away later.
+
+`M` re-adds the six day columns **live in the cell** rather than copying `H`. Both
+are the same number, and that is the point: `H` comes down the pivot from the hours
+grid while `M` proves it from the day columns. A cached copy would agree with `H` no
+matter what the days said.
+
+Everything from the old `M` rightwards shifts two letters — the average is now `O`,
+per-team `P`, prior weeks `Q`–`S`, the non-compliance count `T`, Team Count `V`, the
+billable split `W`–`X`. `A`–`L` did not move. This is the opposite of the rule that
+put Billable/Non-Billable at the far right, and deliberately so: the layout came from
+the operator's own sheet, where `M` and `N` read as a pair with `L` beside them
+("expected, actual, gap"), and a Difference column eight letters from the expectation
+it measures is not the sheet they asked for.
+
+## The department total that sat on the wrong row
+
+In the hand-built sheet, Business Services' Actual Hours total was written on the
+**CSQA row one block below**, while the Business Services row had no `M` at all. The
+range was right — it summed Business Services' members — but the row was wrong, so
+one team read as having logged another team's hours, and CSQA's own total was
+nowhere.
+
+Row and range are now one calculation derived from the block the department actually
+occupies, so they cannot come apart. Of the two new columns only `M` appears on a
+department row: a team's actual hours are worth totalling, a sum of per-person gaps
+is not. Both `M` and `N` carry down to the Grand Total.
+
+## Two tiers on the average, and why not `between`
+
+Below 6.90 is red; 6.90 to 7.00 is amber. Both are expressed as `lessThan` rules with
+the red one carrying `stopIfTrue`, **not** as `between(6.9, 7)`:
+
+* Excel's `between` is inclusive at both ends, so `between(6.9, 7)` paints a clean
+  7.00 amber.
+* `between(6.9, 6.99)` leaves 6.995 — which displays as 7.00 but is a shortfall —
+  with no colour at all.
+
+Letting the red rule stop first partitions the range with no gap and no arithmetic on
+the upper edge. `NEAR_MISS_BAND` lives in `wtr/core/report_flags.py` and is
+re-exported by `brand`, so the workbook, the PDF and the app read one number.
+
+## Formatting, as asked
+
+A medium box around each department with hairlines inside it, bold and filled
+department and Grand Total rows, wrapped headers on a 62pt row, right-aligned
+numbers. The wrapping is what keeps the columns narrow: left alone, "Number of Non
+Compliant weeks in Past 4 weeks" sets its column to the width of the sentence.
+
+## The PDF matches, and each team is boxed
+
+Same column order, abbreviated headings, and **a box around every team** so a reader
+who knows nothing about the report can still see where one ends and the next begins.
+The box is closed at a page break and reopened on the next page — a rectangle cannot
+span pages, and one left open at the foot reads as a team continuing into the margin.
+
+Appendix A now explains the Difference column, the boxes and both flag tiers, and a
+test enforces that **every abbreviated heading is explained there**: an abbreviation
+nobody documents is just noise on the page.
+
+## The app shows the same columns
+
+The Members grid carries the sheet's own headings, word for word, built from
+`excel_writer.HEADERS` rather than a second hand-typed list — renaming a column in
+the workbook fails the test until the app follows. The headings wrap to two lines on
+screen and `gridcopy` flattens them back out, so Ctrl+C into Excel arrives under the
+real headings on one line. Qt sizes a header to one line and clips, so the second
+line needed an explicit minimum height.
+
+Both tiers are on screen, and the Difference is tinted red whenever it is negative —
+**independent of the average**, because someone can clear the daily average on a short
+week and still owe hours against the week's expectation. Tying them would hide exactly
+that case. The separate Deviations, Departments, Members and Billable Review tabs are
+unchanged.
+
+## A Flags sheet
+
+The grid colours cells and cannot say why. `Flags` sits immediately after it: a
+legend for each rule, a summary of what was found, then one row per highlighted cell
+naming the person, the column letter, the figure and the condition it tripped.
+
+Framed throughout as a list to check. On a measured week, **four of five apparent
+shortfalls were hours entered on the Friday after the report ran** — the numbers were
+right and the conclusion would have been wrong. It is written even on a clean week
+and says "nothing" in words, because a sheet that disappears is indistinguishable
+from a feature that broke.
+
+The conditions live in `wtr/core/report_flags.py`, derived from the same thresholds
+the conditional formatting uses. That is not decoration: building it surfaced a real
+mismatch, where the prior-week columns were described as amber while the grid paints
+`Q:S` red. A test now reads the **real** conditional formatting off a rendered sheet,
+resolves the fill each flagged cell would get, and compares it against the severity
+the flag claims.
+
+The summary counts overlap on purpose — one member below the threshold is highlighted
+in both `O` and `N` — and the sheet says so. Unsaid, the total reads as a headcount
+and overstates the problem.
+
+## Rules: the weight of a leave, and the calendar behind it
+
+The Rules tab showed four spin boxes. It now answers the questions those numbers
+raise, in the order the rules apply.
+
+**Weight of a leave** — Leave 1.00, Sick 1.00, Half Day from the setting, and
+anything unrecognised 1.00 *with a deviation*. That last row is not hypothetical: the
+portal's leave type is free text, and `"HALF DAYS"` plural is what broke the manual
+sheet's `COUNTIF`. A reader needs to know an unrecognised type costs a whole day
+rather than being ignored. The table is derived from `wtr.core.absence`, not written
+out again for display.
+
+The decisions that are not numbers are stated too — Saturday counts, Sunday never
+does even mid-range, a holiday is not subtracted twice, the larger of two overlapping
+weights wins, logged hours on a leave day are kept. Unstated, each one looks like a
+bug the first time somebody checks it.
+
+**Public holidays**, below the weighting because that is the order they apply in.
+Backed by a running history at `~/.contoso/wtr_holidays.json`: the portal's Holidays
+page only answers "what is on it now", so a holiday that explains an old report's
+Regular Days can simply stop being visible. Every real fetch files what it saw and
+nothing is ever removed.
+
+The list shows the window **either side of today**, not only what is ahead — "why was
+last week 3.86 days" needs the holiday that just passed, and that is the question
+somebody has while reading a report. A holiday outside the configured locations is
+shown and labelled rather than hidden: Simcoe Day is Onshore-only and did not count
+for the Onshore team, and dropping it from this list is how that goes unnoticed a
+second time.
+
+## The replay harness had to learn there are two layouts
+
+The historical sample workbooks are files on disk and will never move; the writer's
+layout changed. One shared set of column constants would have compared the legacy
+average (`M`) against the new Actual Hours (`M`) — both plausible floats, so nothing
+would have looked wrong. The constants are now named for what they *mean*, each side
+brings its own numbers, and the comparison key is `"Average"` rather than a letter
+that is not stable across the two.
+
+Replay is unchanged at **506 documented legacy differences and zero renderer
+differences**, verified against the same count before the layout change.
+
+## Verification
+
+708 tests. Thirty-three mutations were run across this version's changes — the
+signed difference, the department row placement, the live `SUM`, the stop-if-true
+tier boundary, the team boxes, header wrapping, the flag severities, the clean-week
+sheet — and every one was caught.

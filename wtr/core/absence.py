@@ -8,7 +8,7 @@ stop mattering.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date
 
 from wtr.core.model import Absence, Deviation, LeaveRecord, Settings
 
@@ -23,11 +23,17 @@ LEAVE_LABELS: dict[str, str] = {
 HALF_DAY = "half day"
 
 
-def _dates_in(record: LeaveRecord) -> Iterable[date]:
-    day = record.from_date
-    while day <= record.to_date:
-        yield day
-        day += timedelta(days=1)
+def _dates_in(record: LeaveRecord, window: Sequence[date]) -> Iterable[date]:
+    """The window dates this record covers.
+
+    Walks the SIX window dates and asks which the record spans, rather than walking
+    the record and discarding everything outside the window. The old direction was
+    unbounded: a `to_date` typo of 2099 walked ~27,000 days, four times per report,
+    to arrive at the same six-date answer. Same result, and a typo now costs six
+    comparisons instead of tens of thousands.
+    """
+    start, end = record.from_date, record.to_date
+    return (day for day in window if start <= day <= end)
 
 
 def _touches_window(record: LeaveRecord, window: Sequence[date]) -> bool:
@@ -89,7 +95,7 @@ def absence_by_user(
             label = "ON LEAVE"
         weight = settings.half_day_weight if key == HALF_DAY else 1.0
 
-        for day in _dates_in(record):
+        for day in _dates_in(record, window):
             if day not in in_window or day.weekday() == SUNDAY or day in holiday_dates:
                 continue
             per_date = result.setdefault(user, {})

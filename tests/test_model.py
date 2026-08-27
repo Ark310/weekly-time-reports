@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from wtr.core.model import Settings
+from wtr.core.model import DeptRow, Settings
 
 
 def test_settings_defaults_match_the_spec():
@@ -86,3 +86,20 @@ def test_the_version_is_read_from_one_place():
         assert "__version__" in source, f"{module} should read the shared version"
         assert f'"{__version__}"' not in source, \
             f"{module} hard-codes the version instead of importing it"
+
+
+def test_a_department_with_no_members_has_no_average_and_does_not_divide_by_zero():
+    """Noted as a test gap. `per_head_average` divides by `team_count`.
+
+    An empty department is reachable -- deselect everyone in one team -- and a
+    ZeroDivisionError there would take the whole report down over a team nobody
+    asked about.
+    """
+    empty = DeptRow("Deployment", {}, 0.0, [])
+    assert empty.team_count == 0
+    assert empty.per_head_average is None
+    assert empty.average_sum == 0.0
+    assert empty.actual_hours == 0.0
+    assert empty.expected_hours == 0.0
+    assert empty.billable_hours == 0.0
+    assert empty.nonbillable_hours == 0.0

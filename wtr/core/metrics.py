@@ -59,24 +59,31 @@ def hours_grid(
     discarding logged hours is exactly the failure mode this tool exists to prevent.
     """
     grid: dict[str, dict[date, float]] = {}
+    # Keyed on the CASEFOLDED name, with the first spelling seen kept for the
+    # message. Resolution lowercases, so keying the tally on the raw spelling
+    # reported "Nolan" and "nolan" as two unrostered people who are one -- twice the
+    # deviations to chase, and each showing only part of the hours at stake.
     unknown: dict[str, float] = defaultdict(float)
+    unknown_spelling: dict[str, str] = {}
     in_window = set(window)
 
     for row in rows:
         if row.day not in in_window:
             continue
-        user = alias_map.get((row.user or "").strip().lower())
+        raw = (row.user or "").strip()
+        user = alias_map.get(raw.lower())
         if user is None:
-            unknown[row.user.strip()] += row.duration
+            unknown[raw.lower()] += row.duration
+            unknown_spelling.setdefault(raw.lower(), raw)
             continue
         per_date = grid.setdefault(user, {})
         per_date[row.day] = per_date.get(row.day, 0.0) + row.duration
 
     deviations = [
-        Deviation("unknown_ledger_user", name,
+        Deviation("unknown_ledger_user", unknown_spelling[key],
                   f"logged {total:.2f} hours in this window but is not on the roster; "
                   f"not included in any department")
-        for name, total in sorted(unknown.items())
+        for key, total in sorted(unknown.items())
     ]
     return grid, deviations
 

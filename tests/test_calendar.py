@@ -144,3 +144,35 @@ def test_holiday_dates_returns_only_applicable_in_window_holidays():
         workday(date(2026, 2, 6)),               # not a Holiday
     ]
     assert holiday_dates(week_window(FEB2), entries, S) == {date(2026, 2, 5)}
+
+
+def test_a_working_day_outside_the_configured_locations_is_ignored():
+    """The location filter applies to Working Day exactly as it does to Holiday.
+
+    Noted as a test gap and worth closing: a Working Day ADDS to the baseline, so a
+    filter that leaked here would credit everybody with a day another location
+    worked -- the same failure as Simcoe Day, in the opposite direction.
+    """
+    settings = Settings(holiday_locations=frozenset({"Karachi"}))
+    window = week_window(JAN26)
+    result = regular_days(window, [workday(date(2026, 1, 31), "Onshore")], settings)
+
+    assert result.value == pytest.approx(settings.regular_days_baseline)
+    assert result.working_days == []
+
+
+def test_two_working_day_entries_on_one_date_count_once():
+    """One date is one day, however many locations or duplicates name it.
+
+    Counting per ENTRY would credit a Saturday twice when two locations both
+    recorded it, quietly raising everyone's baseline for that week.
+    """
+    settings = Settings(holiday_locations=frozenset({"Karachi", "Offshore"}))
+    window = week_window(JAN26)
+    saturday = date(2026, 1, 31)
+
+    twice = regular_days(
+        window, [workday(saturday, "Karachi"), workday(saturday, "Offshore")],
+        settings)
+    once = regular_days(window, [workday(saturday, "Karachi")], settings)
+    assert twice.value == pytest.approx(once.value)

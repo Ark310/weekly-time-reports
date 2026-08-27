@@ -153,3 +153,27 @@ def test_a_reversed_range_is_flagged_and_skipped():
 
 def test_absent_days_of_nothing_is_zero():
     assert absent_days({}) == pytest.approx(0.0)
+
+
+def test_a_far_future_to_date_costs_six_comparisons_not_thirty_thousand():
+    """A `to_date` typo used to walk every day to 2099 for the same six-date answer.
+
+    Asserted through the public function rather than by timing: the leave still
+    lands on every window day, and it now gets there without iterating ~27,000
+    dates four times per report.
+    """
+    window = week_window(date(2026, 1, 26))
+    record = LeaveRecord("oakes", "Leave", date(2026, 1, 26), date(2099, 12, 31))
+    absences, deviations = absence_by_user(
+        [record], window, set(), {"oakes": "oakes"}, S)
+
+    assert sorted(absences["oakes"]) == list(window)
+    assert deviations == []
+
+
+def test_the_expansion_is_clipped_to_the_window_at_both_ends():
+    window = week_window(date(2026, 1, 26))
+    record = LeaveRecord("oakes", "Leave", date(2026, 1, 1), date(2026, 12, 31))
+    absences, _ = absence_by_user([record], window, set(), {"oakes": "oakes"}, S)
+    assert min(absences["oakes"]) == window[0]
+    assert max(absences["oakes"]) == window[-1]

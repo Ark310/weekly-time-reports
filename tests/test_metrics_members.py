@@ -129,3 +129,22 @@ def test_a_member_with_no_hours_but_days_reported_averages_zero_not_none():
     assert m.grand_total == 0.0
     assert m.average == pytest.approx(0.0)
     assert m.is_reporting is True
+
+
+def test_one_unrostered_person_spelled_two_ways_is_one_deviation():
+    """Resolution lowercases; the tally used to key on the raw spelling.
+
+    "Nolan" and "nolan" are one person and produced two deviations, each showing
+    only part of the hours at stake -- so the figure that decides whether it is
+    worth chasing was wrong in both.
+    """
+    window = week_window(date(2026, 1, 26))
+    rows = [LedgerRow("Nolan", window[0], 4.0),
+            LedgerRow("nolan", window[1], 3.0),
+            LedgerRow("  NOLAN  ", window[2], 2.0)]
+
+    _grid, deviations = hours_grid(rows, window, {})
+
+    assert len(deviations) == 1, [d.subject for d in deviations]
+    assert "9.00 hours" in deviations[0].detail
+    assert deviations[0].subject == "Nolan", "the first spelling seen is reported"
