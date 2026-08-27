@@ -50,6 +50,7 @@ from wtr.cli import _default_fetcher, output_path
 from wtr.core.assemble import HISTORY_WINDOW_COUNT, build_report
 from wtr.core.model import RosterEntry, Settings, WeeklyReport
 from wtr.report.excel_writer import write_workbook
+from wtr.store import holidays as holiday_store
 
 FETCH_STEP_LABEL = "Fetching from the portal"
 WRITE_STEP_LABEL = "Writing the workbook"
@@ -216,6 +217,12 @@ def run_pipeline(
         # Offset by the fetch step already counted above, so the whole run
         # shares one continuous scale instead of resetting partway through.
         notify(label, 1 + done, _TOTAL_STEPS)
+
+    # File what the portal showed us. The Holidays page only answers "what is
+    # on it now", so a holiday that explains an old report's Regular Days can
+    # simply stop being visible -- the Rules tab reads this history instead.
+    # Never allowed to fail a run: see holiday_store.record.
+    holiday_store.record(calendar_entries)
 
     settings = _settings_from_cfg(request.settings)
     report = build_report(

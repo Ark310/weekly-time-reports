@@ -20,6 +20,7 @@ from wtr.core.calendar import monday_of, week_label, week_window
 from wtr.core.model import Settings
 from wtr.report.excel_writer import write_workbook
 from wtr.store import config as config_store
+from wtr.store import holidays as holiday_store
 from wtr.store import roster as roster_store
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July",
@@ -241,6 +242,11 @@ def run(argv: Sequence[str], *, fetcher=None, ticket_fetcher=None,
         red_threshold=cfg["red_threshold"],
         holiday_locations=frozenset(cfg["holiday_locations"]),
     )
+    # File what the portal showed us. The Holidays page only answers "what is
+    # on it now", so a holiday that explains an old report's Regular Days can
+    # simply stop being visible -- the Rules tab reads this history instead.
+    # Never allowed to fail a run: see holiday_store.record.
+    holiday_store.record(calendar_entries)
     report = build_report(
         ledger_rows=rows, leaves=leaves, calendar_entries=calendar_entries,
         roster=roster, monday=monday, settings=settings,

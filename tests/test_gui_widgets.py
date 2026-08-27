@@ -1903,3 +1903,188 @@ def test_a_failed_export_is_reported_rather_than_raising(qapp, tmp_path):
 
     assert pane.export_dialog(str(blocked)) is None
     assert "could not write" in pane.export_status.text().lower()
+
+
+# --- Rules tab: the leave weighting and the calendar behind it -------------
+
+def _rules_panel(qapp, settings=None):
+    from wtr.core.model import Settings
+    from wtr.gui.rules_panel import RulesPanel
+
+    panel = RulesPanel()
+    panel.set_state(AppState(roster=[], selected=set(),
+                             settings=settings or Settings()))
+    return panel
+
+
+def test_the_rules_tab_shows_what_each_kind_of_leave_costs(qapp):
+    """The gap this closed: the panel showed the half-day NUMBER with nothing to
+    say what it applied to, so "how is a sick day counted?" had no answer in the
+    app at all."""
+    panel = _rules_panel(qapp)
+    rows = {panel.weight_cell(r, 0): panel.weight_cell(r, 2)
+            for r in range(panel.weight_row_count())}
+    assert rows["Leave"] == "1.00"
+    assert rows["Sick"] == "1.00"
+    assert rows["Half Day"] == "0.50"
+
+
+def test_the_weight_table_follows_the_half_day_setting(qapp):
+    """Derived from the settings, not a fixed 0.50 in the display.
+
+    A rules screen that keeps showing 0.50 after the operator changed the weight is
+    worse than no rules screen: it states something false with authority.
+    """
+    from wtr.core.model import Settings
+
+    panel = _rules_panel(qapp, Settings(half_day_weight=0.25))
+    rows = {panel.weight_cell(r, 0): panel.weight_cell(r, 2)
+            for r in range(panel.weight_row_count())}
+    assert rows["Half Day"] == "0.25"
+
+
+def test_the_weight_table_is_derived_from_the_engine_not_retyped(qapp):
+    """Every row the engine defines appears, in the engine's own order.
+
+    Built from wtr.core.absence, so adding a leave type to the engine without
+    showing it here fails -- which is the point: an unshown leave type is a
+    deduction nobody can account for.
+    """
+    from wtr.core.absence import leave_weight_table
+    from wtr.core.model import Settings
+
+    panel = _rules_panel(qapp)
+    expected = leave_weight_table(Settings())
+    assert panel.weight_row_count() == len(expected)
+    for row, (portal_type, marker, weight, _note) in enumerate(expected):
+        assert panel.weight_cell(row, 0) == portal_type
+        assert panel.weight_cell(row, 1) == marker
+        assert panel.weight_cell(row, 2) == f"{weight:.2f}"
+
+
+def test_an_unrecognised_leave_type_is_shown_as_a_full_day(qapp):
+    """Not hypothetical: the portal's leave type is free text, and "HALF DAYS"
+    plural is what broke the manual sheet's COUNTIF. A reader has to know that an
+    unrecognised type costs a WHOLE day rather than being ignored."""
+    panel = _rules_panel(qapp)
+    row = next(r for r in range(panel.weight_row_count())
+               if panel.weight_cell(r, 0) == "anything else")
+    assert panel.weight_cell(row, 2) == "1.00"
+    assert "deviation" in panel.weight_cell(row, 3)
+
+
+def test_the_rules_tab_states_the_decisions_that_are_not_numbers(qapp):
+    """Saturday counting and Sunday never counting are rules too, and neither is a
+    spin box. Left unstated they look like bugs the first time somebody checks."""
+    panel = _rules_panel(qapp)
+    text = panel.weight_rules_text().lower()
+    assert "saturday" in text and "sunday" in text
+    assert "holiday" in text, "the no-double-subtraction rule is unstated"
+
+
+def test_public_holidays_are_listed_below_the_weight_adjustments(qapp):
+    """Order matters and is the reason they are in this order: a holiday comes off
+    the baseline FIRST, and only then is leave subtracted from what is left."""
+    from wtr.gui.rules_panel import RulesPanel
+
+    panel = _rules_panel(qapp)
+    children = panel.findChildren(type(panel.weights))
+    assert children.index(panel.weights) < children.index(panel.holidays), \
+        "the holidays must come after the weighting, not before it"
+    assert isinstance(panel, RulesPanel)
+
+
+def test_the_holiday_list_shows_the_scraped_calendar(qapp):
+    from datetime import date
+
+    from wtr.core.model import CalendarEntry
+
+    panel = _rules_panel(qapp)
+    panel._today = lambda: date(2026, 8, 27)
+    panel.refresh_holidays([
+        CalendarEntry("Independence Day", "Holiday", date(2026, 8, 14), "Karachi"),
+        CalendarEntry("Labour Day", "Holiday", date(2026, 9, 7), "Onshore"),
+    ])
+    assert panel.holiday_row_count() == 2
+    assert panel.holiday_cell(0, 0) == "2026-08-14"
+    assert panel.holiday_cell(0, 1) == "Fri"
+    assert panel.holiday_cell(0, 2) == "Independence Day"
+
+
+def test_a_holiday_outside_the_configured_locations_is_named_not_hidden(qapp):
+    """Simcoe Day is Onshore-only and was NOT counted for the Onshore team's
+    Regular Days. Dropping such a holiday from this list is how that goes unnoticed
+    a second time -- so it is shown, and shown as not applying."""
+    from datetime import date
+
+    from wtr.core.model import CalendarEntry
+
+    panel = _rules_panel(qapp)
+    panel._today = lambda: date(2026, 8, 27)
+    panel.refresh_holidays([
+        CalendarEntry("Simcoe Day", "Holiday", date(2026, 8, 3), "Onshore")])
+
+    assert panel.holiday_row_count() == 1
+    applies = panel.holiday_cell(0, 3)
+    assert "Onshore" in applies
+    assert "not in your holiday locations" in applies
+
+
+def test_an_empty_holiday_history_explains_itself(qapp):
+    """A blank table reads as "no holidays are configured", which is wrong and
+    alarming. It has to say that it fills in from the next run."""
+    panel = _rules_panel(qapp)
+    panel.refresh_holidays([])
+    assert panel.holiday_row_count() == 0
+    note = panel.holiday_note_text().lower()
+    assert "nothing recorded yet" in note
+    assert "next report" in note
+
+
+def test_the_holiday_note_says_holidays_apply_before_leave(qapp):
+    from datetime import date
+
+    from wtr.core.model import CalendarEntry
+
+    panel = _rules_panel(qapp)
+    panel._today = lambda: date(2026, 8, 27)
+    panel.refresh_holidays([
+        CalendarEntry("Independence Day", "Holiday", date(2026, 8, 14), "Karachi")])
+    note = panel.holiday_note_text()
+    assert "BEFORE leave" in note
+    assert "twice" in note
+
+
+def test_the_rules_tables_are_copyable(qapp):
+    """Every grid in the app is copyable, and these are grids."""
+    from datetime import date
+
+    from wtr.core.model import CalendarEntry
+    from wtr.gui import gridcopy
+
+    panel = _rules_panel(qapp)
+    panel._today = lambda: date(2026, 8, 27)
+    panel.refresh_holidays([
+        CalendarEntry("Independence Day", "Holiday", date(2026, 8, 14), "Karachi")])
+
+    weights = gridcopy.selection_as_tsv(panel.weights)
+    assert "Half Day" in weights and "0.50" in weights
+    assert "Independence Day" in gridcopy.selection_as_tsv(panel.holidays)
+
+
+def test_the_rules_tables_are_never_taller_than_their_rows(qapp):
+    """No inner scrollbar. A rules table that scrolls hides exactly the row
+    somebody opened the tab to check."""
+    panel = _rules_panel(qapp)
+    for table in (panel.weights, panel.holidays):
+        rows = sum(table.rowHeight(r) for r in range(table.rowCount()))
+        assert table.height() >= rows, "a row is scrolled out of sight"
+        assert table.verticalScrollBarPolicy() == \
+            table.verticalScrollBarPolicy().__class__.ScrollBarAlwaysOff
+
+
+def test_changing_a_rule_still_writes_through_to_state(qapp):
+    """The sections are new; the spin boxes must go on working exactly as before."""
+    panel = _rules_panel(qapp)
+    panel.spins["standard_hours"].setValue(8.0)
+    assert panel._state.settings.standard_hours == 8.0

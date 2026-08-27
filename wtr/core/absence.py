@@ -103,3 +103,43 @@ def absence_by_user(
 def absent_days(per_date: Mapping[date, Absence]) -> float:
     """Column J for one person."""
     return float(sum(a.weight for a in per_date.values()))
+
+
+def leave_weight_table(settings: Settings) -> list[tuple[str, str, float, str]]:
+    """(portal leave type, marker in the cell, weight, note) for every leave type.
+
+    Derived from LEAVE_LABELS and the settings rather than written out again for
+    display, because a rules panel that describes the weighting from a second,
+    hand-maintained list is a panel that will eventually describe it wrongly -- and
+    the whole point of showing the rules is that a reader can trust them.
+
+    The unrecognised-type row is included deliberately. It is not a hypothetical:
+    the portal's leave type is free text, "HALF DAYS" plural was what broke the
+    manual sheet's COUNTIF, and a reader needs to know that anything the tool does
+    not recognise costs a FULL day rather than being ignored.
+    """
+    rows: list[tuple[str, str, float, str]] = []
+    for key, label in LEAVE_LABELS.items():
+        weight = settings.half_day_weight if key == HALF_DAY else 1.0
+        note = ("from the Half-day weight setting above" if key == HALF_DAY
+                else "a whole working day")
+        rows.append((key.title(), label, weight, note))
+    rows.append(("anything else", "ON LEAVE", 1.0,
+                 "counted as a full day and reported as a deviation, never dropped"))
+    return rows
+
+
+# Rules that are decisions rather than numbers, stated once so the Rules tab and
+# the docs quote the same words. Each is load-bearing and was arrived at from real
+# data -- see absence_by_user and wtr.core.calendar.
+WEIGHT_RULES: tuple[str, ...] = (
+    "A leave range expands to one entry per day and is clipped to the Mon-Sat "
+    "window.",
+    "Saturday counts as a working day. Sunday never counts, even in the middle "
+    "of a leave range.",
+    "A day that is already a public holiday is skipped, so it is not subtracted "
+    "twice.",
+    "Where two leave records overlap on one day, the larger weight wins.",
+    "Hours logged on a leave day are kept, not overwritten: the day columns still "
+    "add up to the Grand Total, and the leave shows as a highlight and a note.",
+)
