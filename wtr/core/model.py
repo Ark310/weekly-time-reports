@@ -86,14 +86,21 @@ class MemberRow:
     department: str
     hours: dict[date, float]              # only dates with logged hours
     markers: dict[date, str]              # date -> "ON LEAVE" | "HALF DAY" | "SICK"
-    grand_total: float                    # column H
-    regular_days: float                   # column I
-    absent_days: float                    # column J
-    days_reported: float                  # column K
-    average: float | None                 # column M; None renders as "N/A"
-    history: list[float | None] = field(default_factory=list)   # columns O, P, Q
-    occurrence: int = 0                                          # column R
-    avg_4wk: float | None = None                                 # column S
+    grand_total: float                    # column H  Grand Total
+    regular_days: float                   # column I  Total Work days this week
+    absent_days: float                    # column J  Approved Absent days
+    days_reported: float                  # column K  Expected Work Days
+    average: float | None                 # column O; None renders as "N/A"
+    expected_hours: float = 0.0           # column L  = K * standard_hours
+    history: list[float | None] = field(default_factory=list)   # columns Q, R, S
+    occurrence: int = 0                                          # column T
+    avg_4wk: float | None = None                                 # column U
+    # Set by assemble.py from billable_split. Declared here with a default rather
+    # than attached dynamically, which is what happened before: a MemberRow built
+    # anywhere but assemble() had no such attribute at all, so DeptRow.billable_hours
+    # raised AttributeError instead of reading zero.
+    billable_hours: float = 0.0           # column W
+    nonbillable_hours: float = 0.0        # column X
 
     @property
     def is_reporting(self) -> bool:
@@ -103,6 +110,27 @@ class MemberRow:
         divisors: SQA's 14 is 15 members minus slena, whose average is N/A.
         """
         return self.average is not None
+
+    @property
+    def actual_hours(self) -> float:
+        """Column M. Identical to the Grand Total by construction.
+
+        Both are the sum of the six day columns, and the sheet carries both on
+        purpose: H comes down the pivot from the hours grid, M re-adds B:G live in
+        the cell. They agree, and a week where they ever stop agreeing is worth
+        seeing rather than reconciling by hand.
+        """
+        return self.grand_total
+
+    @property
+    def difference(self) -> float:
+        """Column N = (Expected - Actual) x -1, i.e. hours over/under expectation.
+
+        Signed so that POSITIVE is good: someone who put in more than expected
+        reads +2.40 and is not flagged, and only a shortfall goes negative and red.
+        The plain subtraction would have put the better outcome in the red.
+        """
+        return self.actual_hours - self.expected_hours
 
 
 @dataclass
@@ -135,6 +163,23 @@ class DeptRow:
     def nonbillable_hours(self) -> float:
         return sum(m.nonbillable_hours for m in self.members)
 
+    @property
+    def actual_hours(self) -> float:
+        """Column M on the department row: the team's own members, and only those.
+
+        This exists because of a mistake worth encoding against. In the hand-built
+        sheet, Business Services' M total sat on the CSQA row below it while the
+        Business Services row had no M at all -- the range was right, the row was
+        wrong, and it read as CSQA having logged another team's hours. Deriving the
+        figure from `self.members` makes the total and the row it prints on the same
+        fact, so they cannot come apart again.
+        """
+        return sum(m.actual_hours for m in self.members)
+
+    @property
+    def expected_hours(self) -> float:
+        return sum(m.expected_hours for m in self.members)
+
 
 @dataclass
 class WeeklyReport:
@@ -165,3 +210,12 @@ class WeeklyReport:
     @property
     def nonbillable_total(self) -> float:
         return sum(m.nonbillable_hours for m in self.members)
+
+    @property
+    def expected_total(self) -> float:
+        return sum(m.expected_hours for m in self.members)
+
+    @property
+    def difference_total(self) -> float:
+        """Company-wide hours over/under expectation, same sign convention as N."""
+        return self.grand_total - self.expected_total

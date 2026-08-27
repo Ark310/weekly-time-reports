@@ -30,14 +30,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from wtr.core.assemble import build_report                     # noqa: E402
 from wtr.core.model import DeptRow, MemberRow, RosterEntry, Settings  # noqa: E402
 from wtr.core.normalize import rows_from_dicts                 # noqa: E402
+from wtr.report import excel_writer as writer                  # noqa: E402
 from wtr.report.excel_writer import NA, write_workbook         # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_ROOT = ROOT / "Sample Output"
 TOLERANCE = 0.01
-N_COL = 14      # N  Ave Daily Hour per Team
-T_COL = 20      # T  Team Count
-M_COL = 13      # M  Average
+
+# The legacy sample workbooks and the workbook this engine writes today no longer
+# agree on which letter holds what. The samples are files on disk from January
+# onwards and will never move; the writer's layout changed when the operator's
+# Actual Hours and Difference columns were inserted at M and N, pushing the average
+# from M to O, the per-team average from N to P and Team Count from T to V.
+#
+# So the columns are named for what they MEAN, not for the letter they happen to
+# sit under, and each side brings its own numbers. Reusing one set of constants for
+# both is how a harness ends up reading Actual Hours and comparing it against an
+# average -- both are plausible floats, so nothing would have looked wrong.
+LEGACY_AVERAGE_COL = 13         # M on the hand-built sheets
+LEGACY_TEAM_AVERAGE_COL = 14    # N
+LEGACY_TEAM_COUNT_COL = 20      # T
+
+CURRENT_AVERAGE_COL = writer.O_COL
+CURRENT_TEAM_AVERAGE_COL = writer.P_COL
+CURRENT_TEAM_COUNT_COL = writer.V_COL
 
 # Defect 3: the legacy SUM range should span exactly the department's own member
 # rows. Defect 2: N should divide by a Team Count (T) reference, not a literal.
@@ -95,7 +111,10 @@ def read_export_sheet(path: Path, sheet: str | None = None) -> list[dict[str, ob
     return records
 
 
-def _formula_rows(ws) -> list[int]:
+def _formula_rows(ws, *,
+                  average_col: int = LEGACY_AVERAGE_COL,
+                  team_average_col: int = LEGACY_TEAM_AVERAGE_COL,
+                  team_count_col: int = LEGACY_TEAM_COUNT_COL) -> list[int]:
     """Rows that carry an N and/or T formula, or a Grand-Total-shaped M formula:
     department subtotal rows and the Grand Total row. Structural, so a renamed
     or brand-new department row is still found — unlike a hardcoded label set,
@@ -109,12 +128,18 @@ def _formula_rows(ws) -> list[int]:
 
     `ws` must come from a workbook loaded WITHOUT data_only, so cell values are
     formula text ("=M3/6") rather than the last-cached number.
+
+    The column arguments default to the legacy sheets' letters because that is what
+    most callers here read. `rendered_member_values` passes the current writer's
+    letters instead -- on a sheet this engine wrote today, column 13 is Actual Hours
+    and carries no formula on a department row at all, so the legacy defaults would
+    find no department rows and silently treat every one of them as a member.
     """
     rows = []
     for r in range(3, ws.max_row + 1):
-        n_val = ws.cell(row=r, column=N_COL).value
-        t_val = ws.cell(row=r, column=T_COL).value
-        m_val = ws.cell(row=r, column=M_COL).value
+        n_val = ws.cell(row=r, column=team_average_col).value
+        t_val = ws.cell(row=r, column=team_count_col).value
+        m_val = ws.cell(row=r, column=average_col).value
         is_n_or_t_formula = (isinstance(n_val, str) and n_val.startswith("=")) or \
             (isinstance(t_val, str) and t_val.startswith("="))
         is_grand_total_m = isinstance(m_val, str) and m_val.upper().startswith("=AVERAGE(")
@@ -124,7 +149,11 @@ def _formula_rows(ws) -> list[int]:
 
 
 def read_general_report(path: Path, sheet: str) -> dict[str, dict[str, float | str | None]]:
-    """Read the hand-built result: per-username H, I, J, K and M.
+    """Read the hand-built result: per-username H, I, J, K and the average.
+
+    Keyed "Average" rather than "M" because the letter is not stable across the two
+    layouts this harness reads, and the comparison keys have to mean the same thing
+    on both sides of it.
 
     Department and Grand Total rows are skipped structurally (they carry an N
     and/or T formula), not via a hardcoded label set.
@@ -152,7 +181,7 @@ def read_general_report(path: Path, sheet: str) -> dict[str, dict[str, float | s
             "I": ws.cell(row=r, column=9).value,
             "J": ws.cell(row=r, column=10).value,
             "K": ws.cell(row=r, column=11).value,
-            "M": ws.cell(row=r, column=13).value,
+            "Average": ws.cell(row=r, column=LEGACY_AVERAGE_COL).value,
         }
     wb_formulas.close()
     wb.close()
@@ -186,7 +215,7 @@ def _eval_simple_formula(text: str, row_values: Mapping[str, float]) -> float | 
 
 
 def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None]]:
-    """Read a workbook THIS ENGINE WROTE and return per-member H/I/J/K/M.
+    """Read a workbook THIS ENGINE WROTE: per-member H, I, J, K and the average.
 
     Deliberately reads emitted cells rather than the WeeklyReport dataclasses,
     so a renderer defect is visible to the replay. Phase 1's Critical — the
@@ -199,7 +228,10 @@ def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None
     # read_general_report uses on the legacy sheets — they carry an N and/or T
     # formula. Do not introduce a hardcoded department-label set: department names
     # come from the roster and would drift out of sync.
-    skip_rows = set(_formula_rows(ws))
+    skip_rows = set(_formula_rows(ws,
+                                  average_col=CURRENT_AVERAGE_COL,
+                                  team_average_col=CURRENT_TEAM_AVERAGE_COL,
+                                  team_count_col=CURRENT_TEAM_COUNT_COL))
     out: dict[str, dict[str, float | str | None]] = {}
     for r in range(3, ws.max_row + 1):
         name = ws.cell(row=r, column=1).value
@@ -216,19 +248,19 @@ def rendered_member_values(path: Path) -> dict[str, dict[str, float | str | None
             else k_cell
         # M's formula references K, so K must be evaluated before M.
         row_values["K"] = float(k) if isinstance(k, (int, float)) else 0.0
-        m_cell = ws.cell(row=r, column=13).value
+        m_cell = ws.cell(row=r, column=CURRENT_AVERAGE_COL).value
         if m_cell == NA:
-            m = NA
+            average = NA
         elif isinstance(m_cell, str):
-            m = _eval_simple_formula(m_cell, row_values)
+            average = _eval_simple_formula(m_cell, row_values)
         else:
-            m = m_cell
+            average = m_cell
         out[name.strip()] = {
             "H": h,
             "I": row_values["I"],
             "J": row_values["J"],
             "K": k,
-            "M": m,
+            "Average": average,
         }
     wb.close()
     return out
@@ -265,10 +297,10 @@ def audit_department_formulas(path: Path, sheet: str) -> list[str]:
                        if str(ws.cell(row=r, column=1).value or "").strip()]
         member_count = len(member_rows)
 
-        m_formula = ws.cell(row=row, column=M_COL).value
+        m_formula = ws.cell(row=row, column=LEGACY_AVERAGE_COL).value
         m_match = SUM_RANGE_RE.match(m_formula) if isinstance(m_formula, str) else None
 
-        t_formula = ws.cell(row=row, column=T_COL).value
+        t_formula = ws.cell(row=row, column=LEGACY_TEAM_COUNT_COL).value
         t_match = T_RANGE_RE.match(t_formula) if isinstance(t_formula, str) else None
         if m_match and t_match and m_match.groups() != t_match.groups():
             findings.append(
@@ -286,12 +318,12 @@ def audit_department_formulas(path: Path, sheet: str) -> list[str]:
                     f"but the sheet has {member_count} member row(s) in this "
                     f"block (rows {row + 1}-{block_end})")
 
-        n_formula = ws.cell(row=row, column=N_COL).value
+        n_formula = ws.cell(row=row, column=LEGACY_TEAM_AVERAGE_COL).value
         div_match = LITERAL_DIVISOR_RE.match(n_formula) if isinstance(n_formula, str) else None
         if div_match:
             numeric_members = sum(
                 1 for r in member_rows
-                if isinstance(wsv.cell(row=r, column=M_COL).value, (int, float)))
+                if isinstance(wsv.cell(row=r, column=LEGACY_AVERAGE_COL).value, (int, float)))
             findings.append(
                 f"{label} (row {row}): N divides by the literal {div_match.group(1)} "
                 f"via {n_formula!r} instead of a Team Count reference; "
@@ -323,7 +355,7 @@ def audit_department_rollup(path: Path, sheet: str) -> list[str]:
 
     flagged = _formula_rows(ws)
     for i, row in enumerate(flagged):
-        m_formula = ws.cell(row=row, column=M_COL).value
+        m_formula = ws.cell(row=row, column=LEGACY_AVERAGE_COL).value
         if not (isinstance(m_formula, str) and SUM_RANGE_RE.match(m_formula)):
             continue        # not a department row (e.g. the Grand Total row)
         label = str(ws.cell(row=row, column=1).value or "").strip() or f"row {row}"
@@ -333,7 +365,7 @@ def audit_department_rollup(path: Path, sheet: str) -> list[str]:
 
         members = []
         for r in member_rows:
-            value = wsv.cell(row=r, column=M_COL).value
+            value = wsv.cell(row=r, column=LEGACY_AVERAGE_COL).value
             average = value if isinstance(value, (int, float)) else None
             members.append(MemberRow(
                 username=str(ws.cell(row=r, column=1).value), department=label,
@@ -341,7 +373,7 @@ def audit_department_rollup(path: Path, sheet: str) -> list[str]:
                 absent_days=0.0, days_reported=0.0, average=average))
         dept = DeptRow(name=label, hours={}, grand_total=0.0, members=members)
 
-        n_value = wsv.cell(row=row, column=N_COL).value
+        n_value = wsv.cell(row=row, column=LEGACY_TEAM_AVERAGE_COL).value
         if dept.team_count and isinstance(n_value, (int, float)):
             computed = dept.per_head_average
             if abs(computed - n_value) > TOLERANCE:
@@ -363,7 +395,7 @@ def _diff_entries(
     on only one side.
 
     Factored out of compare() so replay() can tell a GENUINE renderer defect
-    apart from a mere formatting difference. produced[...]["M"] is rounded to 4
+    apart from a mere formatting difference. produced[...]["Average"] is rounded to 4
     places but rendered_member_values(...) returns the formula's raw float, so
     the same underlying mismatch (both sides disagree with the sheet) renders
     as two different strings — comparing compare()'s line TEXT between the
@@ -426,7 +458,7 @@ def replay(sample: SampleWeek) -> list[str]:
             "I": round(m.regular_days, 2),
             "J": round(m.absent_days, 2),
             "K": round(m.days_reported, 2),
-            "M": "N/A" if m.average is None else round(m.average, 4),
+            "Average": "N/A" if m.average is None else round(m.average, 4),
         }
         for m in report.members
     }

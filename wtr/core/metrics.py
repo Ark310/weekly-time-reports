@@ -104,12 +104,13 @@ def member_row(
     regular: float,
     settings: Settings,
 ) -> MemberRow:
-    """Columns H, I, J, K and M for one person.
+    """Columns H, I, J, K, L and O for one person.
 
     Hours and absences coexist: a half day counts 0.5 even when the person logged
     time that day, and the logged number is preserved rather than overwritten by a
-    marker. Days Reported is floored at zero, so a full week of leave yields an
-    average of N/A instead of a negative divisor.
+    marker. Expected Work Days is floored at zero, so a full week of leave yields an
+    average of N/A instead of a negative divisor -- and, with it, expected hours of
+    zero rather than a negative target nobody could ever meet.
     """
     total = float(sum(hours.values()))
     absent = absent_days(absences)
@@ -125,6 +126,10 @@ def member_row(
         absent_days=absent,
         days_reported=reported,
         average=average,
+        # Computed here, at the one place that already holds both the floored day
+        # count and the settings, so the workbook formula (=K*7), the PDF and the
+        # app cannot each arrive at their own answer.
+        expected_hours=reported * settings.standard_hours,
     )
 
 

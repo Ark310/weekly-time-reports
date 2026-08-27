@@ -39,21 +39,36 @@ def sheet_for(report):
     return write_general_report(wb, report)
 
 
-def test_banner_and_header_row_match_the_historical_layout():
+def test_banner_and_header_row_match_the_operators_workbook():
+    """Every header, in order, from the workbook the operator hand-edited.
+
+    Copied from "Contoso Time Ledger 08-17 to 08-22 with Edits and New Columns.xlsx"
+    and confirmed with them column by column before any of this was written. The
+    wording is theirs, typos and capitalisation included -- "Average hours per expect
+    work Day PAST 4 WEEKS" is what the banner says on their sheet, and quietly
+    correcting it here would make the generated file stop matching the one they
+    reconcile against.
+    """
     ws = sheet_for(sample_report())
     assert ws["I1"].value == "TIME OBSERVATION"
-    assert ws["O1"].value == "HOURS IN THE PAST 4 WEEKS"
-    assert ws["A2"].value == "Row Labels"
-    assert ws["H2"].value == "Grand Total"
-    assert ws["I2"].value == "Regular Days"
-    assert ws["J2"].value == "Absent days"
-    assert ws["K2"].value == "Days Reported"
-    assert ws["L2"].value == "Expected Hours"
-    assert ws["M2"].value == "Average Daily Rendered Hours"
-    assert ws["N2"].value == "Ave Daily Hour per Team"
-    assert ws["R2"].value == "Occurrence in the past 4 weeks"
-    assert ws["S2"].value == "Ave in the past 4 weeks"
-    assert ws["T2"].value == "Team Count"
+    assert ws["Q1"].value == "Average hours per expect work Day PAST 4 WEEKS"
+    assert ws["W1"].value == "BILLABLE SPLIT"
+    assert [ws.cell(row=2, column=c).value for c in (1, 8)] == \
+        ["Row Labels", "Grand Total"]
+    assert ws["I2"].value == "Total Work days this week"
+    assert ws["J2"].value == "Approved Absent days for the Week"
+    assert ws["K2"].value == "Expected Work Days for the Week"
+    assert ws["L2"].value == "Expected Hours for the Week"
+    assert ws["M2"].value == "Actual Hours put in this Week"
+    assert ws["N2"].value == "Difference"
+    assert ws["O2"].value == "Average Daily Recorded Hours"
+    assert ws["P2"].value == "Ave Daily Hour per Team"
+    assert ws["T2"].value == "Number of Non Compliant weeks in Past 4 weeks"
+    assert ws["U2"].value == "Average Actual Hours in the past 4 weeks"
+    assert ws["V2"].value == "Team Count"
+    assert ws["W2"].value == "Billable Hours"
+    assert ws["X2"].value == "Non-Billable Hours"
+    assert ws.cell(row=2, column=25).value is None, "the sheet must end at X"
 
 
 def test_the_six_date_columns_are_real_dates_mon_to_sat():
@@ -64,11 +79,11 @@ def test_the_six_date_columns_are_real_dates_mon_to_sat():
     assert ws["B2"].number_format == "mm-dd-yy"
 
 
-def test_prior_week_labels_land_in_o_p_q():
+def test_prior_week_labels_land_in_q_r_s():
     ws = sheet_for(sample_report())
-    assert ws["O2"].value == "01-19 to 01-24"
-    assert ws["P2"].value == "01-12 to 01-17"
-    assert ws["Q2"].value == "01-05 to 01-10"
+    assert ws["Q2"].value == "01-19 to 01-24"
+    assert ws["R2"].value == "01-12 to 01-17"
+    assert ws["S2"].value == "01-05 to 01-10"
 
 
 def test_department_rows_are_bold_and_members_follow():
@@ -84,7 +99,41 @@ def test_member_rows_carry_live_formulas_not_values():
     ws = sheet_for(sample_report())
     assert ws["K4"].value == "=MAX(I4-J4,0)"
     assert ws["L4"].value == "=K4*7"
-    assert ws["M4"].value == "=H4/K4"
+    assert ws["M4"].value == "=SUM(B4:G4)"
+    assert ws["N4"].value == "=(L4-M4)*-1"
+    assert ws["O4"].value == "=H4/K4"
+
+
+def test_actual_hours_re_add_the_day_columns_rather_than_repeating_h():
+    """M must be a live SUM(B:G), not a copy of H.
+
+    Both are the same number, and that is the point: H arrives down the pivot from
+    the hours grid while M re-adds the six day cells in the cell itself, so the
+    sheet demonstrates its own total. A cached copy of H would agree with H no
+    matter what the day columns said.
+    """
+    ws = sheet_for(sample_report())
+    assert ws["M4"].value == "=SUM(B4:G4)"
+    assert "H" not in ws["M4"].value
+
+
+def test_the_difference_is_signed_so_a_surplus_is_not_flagged():
+    """N = (L - M) x -1, so more hours than expected reads positive.
+
+    The plain subtraction (expected minus actual) puts the GOOD outcome in the
+    positive and the shortfall in the negative -- which is the wrong way round for
+    a column whose red rule fires below zero. The x -1 is the whole point of the
+    column and is easy to "simplify" away.
+    """
+    ws = sheet_for(sample_report())
+    assert ws["N4"].value == "=(L4-M4)*-1"
+    assert ws["N4"].number_format.startswith("+0.00")
+
+
+def test_a_member_row_number_format_shows_two_decimals():
+    ws = sheet_for(sample_report())
+    assert ws["H4"].number_format == "0.00"
+    assert ws["M4"].number_format == "0.00"
 
 
 def test_days_reported_formula_is_floored_for_a_fully_absent_member():
@@ -121,13 +170,44 @@ def test_absent_days_is_a_computed_value_not_a_countif():
 
 def test_team_count_is_a_count_over_exactly_the_member_rows():
     ws = sheet_for(sample_report())
-    assert ws["T3"].value == "=COUNT(M4:M5)"
+    assert ws["V3"].value == "=COUNT(O4:O5)"
 
 
 def test_department_average_divides_by_team_count_not_a_hardcoded_number():
     ws = sheet_for(sample_report())
+    assert ws["O3"].value == "=SUM(O4:O5)"
+    assert ws["P3"].value == "=O3/V3"
+
+
+def test_the_department_actual_hours_total_sits_on_its_own_row():
+    """Regression on a real mistake in the hand-built sheet.
+
+    There, Business Services' Actual Hours total was written on the CSQA row one
+    block below, while the Business Services row had no M at all. The RANGE was
+    right (it summed Business Services' members) but the ROW was wrong, so the sheet
+    read as CSQA having logged another team's hours -- and CSQA's own total was
+    nowhere. Here the row and the range come from the same block, so a department's
+    M is always its own members, on its own line.
+    """
+    ws = sheet_for(sample_report())
+    assert ws["A3"].value == "Business Services"
     assert ws["M3"].value == "=SUM(M4:M5)"
-    assert ws["N3"].value == "=M3/T3"
+    assert [ws.cell(row=r, column=1).value for r in (4, 5)] == ["oakes", "shaymilan"]
+
+    sqa_row = next(r for r in range(3, ws.max_row + 1)
+                   if ws.cell(row=r, column=1).value == "SQA")
+    assert ws.cell(row=sqa_row, column=13).value == f"=SUM(M{sqa_row + 1}:M{sqa_row + 1})"
+
+
+def test_the_department_row_carries_m_but_not_n():
+    """Of the two new columns, only M rolls up to the department row.
+
+    Asked and answered explicitly: a team's actual hours are worth totalling, a sum
+    of per-person gaps is not a figure anyone would act on.
+    """
+    ws = sheet_for(sample_report())
+    assert ws["M3"].value is not None
+    assert ws["N3"].value is None
 
 
 def test_the_sum_range_covers_every_member_row():
@@ -145,8 +225,9 @@ def test_the_sum_range_covers_every_member_row():
     assert ws["A3"].value == "Business Services"
     assert [ws.cell(row=r, column=1).value for r in range(4, 9)] == \
         ["dev0", "dev1", "dev2", "oakes", "shaymilan"]
+    assert ws["O3"].value == "=SUM(O4:O8)"
+    assert ws["V3"].value == "=COUNT(O4:O8)"
     assert ws["M3"].value == "=SUM(M4:M8)"
-    assert ws["T3"].value == "=COUNT(M4:M8)"
     assert ws["A9"].value == "Grand Total"
 
 
@@ -174,7 +255,7 @@ def test_an_na_average_is_written_as_text_not_a_formula():
     leaves = [LeaveRecord("slena", "Leave", JAN26, date(2026, 1, 31))]
     ws = sheet_for(sample_report(leaves=leaves))
     row = next(r for r in range(3, 12) if ws.cell(row=r, column=1).value == "slena")
-    assert ws.cell(row=row, column=13).value == "N/A"
+    assert ws.cell(row=row, column=15).value == "N/A"
 
 
 def test_occurrence_is_blank_at_zero_and_s_only_appears_when_r_is_positive():
@@ -185,24 +266,78 @@ def test_occurrence_is_blank_at_zero_and_s_only_appears_when_r_is_positive():
     """
     rows = [LedgerRow("oakes", JAN26 + timedelta(days=i), 7.5) for i in range(5)]
     ws = sheet_for(sample_report(ledger_rows=rows))
-    assert ws["R4"].value is None
-    assert ws["S4"].value is None
+    assert ws["T4"].value is None
+    assert ws["U4"].value is None
 
 
-def test_conditional_formatting_is_attached_for_m_oq_and_r():
+def test_conditional_formatting_is_attached_for_o_n_qs_and_t():
     ws = sheet_for(sample_report())
-    ranges = {str(r.sqref) for r in ws.conditional_formatting}
-    assert any("M" in r for r in ranges)
-    assert any("O" in r and "Q" in r for r in ranges)
-    assert any(r.startswith("R") for r in ranges)
+    ranges = {str(c.sqref) for c in ws.conditional_formatting}
+    assert any(r.startswith("O") for r in ranges), ranges
+    assert any(r.startswith("N") for r in ranges), ranges
+    assert any(r.startswith("Q") and "S" in r for r in ranges), ranges
+    assert any(r.startswith("T") for r in ranges), ranges
 
 
-def test_the_r_range_escalation_rule_outranks_amber_by_pinned_priority():
-    """Regression: the R-range rules used to be told apart only by 'a range
-    starting with R exists', which passes whether strong red or amber ends up
-    on top. Pin down which operator, formula and fill sit at which priority."""
+def test_the_average_has_two_tiers_and_red_outranks_yellow():
+    """The operator asked for exactly this pair: 6.9-7.0 yellow, below 6.9 red.
+
+    Both rules are "less than" and the red one stops evaluation, rather than the
+    obvious `between(6.9, 7)` for yellow. Excel's between is INCLUSIVE at both ends,
+    so between(6.9, 7) paints a clean 7.00 yellow, and between(6.9, 6.99) leaves
+    6.995 -- which displays as 7.00 but is a shortfall -- with no colour at all.
+    Letting red stop first partitions the range with no gap and no rounding.
+    """
     ws = sheet_for(sample_report())
-    cf = next(c for c in ws.conditional_formatting if str(c.sqref).startswith("R"))
+    block = next(c for c in ws.conditional_formatting if str(c.sqref).startswith("O"))
+    rules = sorted(block.rules, key=lambda r: r.priority)
+    assert len(rules) == 2
+
+    red, yellow = rules
+    assert red.operator == "lessThan" and red.formula == ["6.9"]
+    assert red.stopIfTrue is True, "yellow would also paint anything below 6.9"
+    assert red.dxf.fill.fgColor.rgb == "FFFFC7CE"
+    assert yellow.operator == "lessThan" and yellow.formula == ["7"]
+    assert yellow.dxf.fill.fgColor.rgb == "FFFFEB9C"
+    assert red.priority < yellow.priority
+
+
+def test_the_difference_column_is_flagged_only_below_zero():
+    """Zero is not a shortfall: meeting the expectation exactly is not a flag."""
+    ws = sheet_for(sample_report())
+    block = next(c for c in ws.conditional_formatting if str(c.sqref).startswith("N"))
+    rule = block.rules[0]
+    assert rule.operator == "lessThan" and rule.formula == ["0"]
+    assert rule.dxf.fill.fgColor.rgb == "FFFFC7CE"
+
+
+def test_no_conditional_formatting_lands_on_a_department_or_total_row():
+    """A department's O is a SUM of averages, not an average.
+
+    SQA's runs to about 90. A "below 7" rule there would fire on nothing and mean
+    nothing, and colouring the row would assert something the number cannot support,
+    so the average and difference rules cover member rows only.
+    """
+    ws = sheet_for(sample_report())
+    dept_rows = {r for r in range(3, ws.max_row + 1)
+                 if ws.cell(row=r, column=9).value is None
+                 and ws.cell(row=r, column=1).value}
+    assert dept_rows, "expected department and Grand Total rows"
+    for block in ws.conditional_formatting:
+        ref = str(block.sqref)
+        if ref.startswith("T"):
+            continue          # the non-compliance count is meaningful on every row
+        covered = {row for rng in block.sqref.ranges
+                   for row in range(rng.min_row, rng.max_row + 1)}
+        assert not (covered & dept_rows), f"{ref} covers {covered & dept_rows}"
+
+
+def test_the_t_range_escalation_rule_outranks_amber_by_pinned_priority():
+    """Regression: the count rules used to be told apart only by 'a range starting
+    with T exists', which passes whether strong red or amber ends up on top. Pin
+    down which operator, formula and fill sit at which priority."""
+    ws = sheet_for(sample_report())
+    cf = next(c for c in ws.conditional_formatting if str(c.sqref).startswith("T"))
     rules = sorted(cf.rules, key=lambda r: r.priority)
     assert len(rules) == 2
 
@@ -467,17 +602,24 @@ def _billable_report():
     return sample_report(ledger_rows=rows)
 
 
-def test_existing_columns_have_not_moved(tmp_path):
-    """The team has saved filters, charts and cell references against these
-    letters. Shifting Grand Total or Average would break all of them silently."""
+def test_the_columns_up_to_l_have_not_moved(tmp_path):
+    """A through L are where they always were.
+
+    Inserting Actual Hours and Difference at M shifted everything from the old M
+    rightwards, which was the operator's explicit instruction -- but A-L carry the
+    names, the six days, the Grand Total and the expectation, and those are the
+    references most likely to exist in someone's saved filter. They did not move,
+    and this pins that half of the layout separately from the half that did.
+    """
     path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
     wb = load_workbook(path)
     ws = wb["General Report"]
-    expected = {"A": "Row Labels", "H": "Grand Total", "I": "Regular Days",
-                "J": "Absent days", "K": "Days Reported", "L": "Expected Hours",
-                "T": "Team Count"}
-    for letter, text in expected.items():
-        assert str(ws[f"{letter}2"].value).startswith(text[:10]), letter
+    assert ws["A2"].value == "Row Labels"
+    assert ws["H2"].value == "Grand Total"
+    assert str(ws["I2"].value).startswith("Total Work days")
+    assert str(ws["J2"].value).startswith("Approved Absent")
+    assert str(ws["K2"].value).startswith("Expected Work Days")
+    assert str(ws["L2"].value).startswith("Expected Hours")
     wb.close()
 
 
@@ -485,9 +627,9 @@ def test_the_billable_columns_are_added_after_the_existing_ones(tmp_path):
     path = write_workbook(_billable_report(), tmp_path / "wb.xlsx")
     wb = load_workbook(path)
     ws = wb["General Report"]
-    assert ws["U2"].value == "Billable Hours"
-    assert ws["V2"].value == "Non-Billable Hours"
-    assert ws["U1"].value == "BILLABLE SPLIT"
+    assert ws["W2"].value == "Billable Hours"
+    assert ws["X2"].value == "Non-Billable Hours"
+    assert ws["W1"].value == "BILLABLE SPLIT"
     wb.close()
 
 
@@ -497,8 +639,8 @@ def test_member_billable_values_are_written(tmp_path):
     ws = wb["General Report"]
     row = next(r for r in range(3, ws.max_row + 1)
                if ws.cell(row=r, column=1).value == "oakes")
-    assert ws.cell(row=row, column=21).value == pytest.approx(30.0)   # U: 5.0 x 6
-    assert ws.cell(row=row, column=22).value == pytest.approx(12.0)   # V: 2.0 x 6
+    assert ws.cell(row=row, column=23).value == pytest.approx(30.0)   # W: 5.0 x 6
+    assert ws.cell(row=row, column=24).value == pytest.approx(12.0)   # X: 2.0 x 6
     wb.close()
 
 
@@ -508,12 +650,12 @@ def test_department_billable_cells_are_live_formulas_over_their_own_members(tmp_
     wb = load_workbook(path, data_only=False)
     ws = wb["General Report"]
     dept_rows = [r for r in range(3, ws.max_row + 1)
-                 if isinstance(ws.cell(row=r, column=14).value, str)
-                 and str(ws.cell(row=r, column=14).value).startswith("=M")]
+                 if isinstance(ws.cell(row=r, column=16).value, str)
+                 and str(ws.cell(row=r, column=16).value).startswith("=O")]
     assert dept_rows, "expected at least one department row"
     for r in dept_rows:
-        u = str(ws.cell(row=r, column=21).value)
-        assert u.startswith("=SUM(U") and f"U{r}" not in u, \
+        w = str(ws.cell(row=r, column=23).value)
+        assert w.startswith("=SUM(W") and f"W{r}" not in w, \
             "a department must sum its members, never include its own row"
     wb.close()
 
@@ -526,9 +668,9 @@ def test_the_grand_total_billable_sums_member_rows_not_department_subtotals(tmp_
     ws = wb["General Report"]
     total_row = next(r for r in range(3, ws.max_row + 1)
                      if ws.cell(row=r, column=1).value == "Grand Total")
-    formula = str(ws.cell(row=total_row, column=21).value)
-    assert formula.startswith("=SUM(U")
-    assert f"U{total_row}" not in formula
+    formula = str(ws.cell(row=total_row, column=23).value)
+    assert formula.startswith("=SUM(W")
+    assert f"W{total_row}" not in formula
     wb.close()
 
 
@@ -542,10 +684,10 @@ def test_the_split_written_to_the_sheet_reconciles_with_the_grand_total(tmp_path
     for member in report.members:
         row = next(r for r in range(3, ws.max_row + 1)
                    if ws.cell(row=r, column=1).value == member.username)
-        u = ws.cell(row=row, column=21).value or 0.0
-        v = ws.cell(row=row, column=22).value or 0.0
+        w = ws.cell(row=row, column=23).value or 0.0
+        x = ws.cell(row=row, column=24).value or 0.0
         h = ws.cell(row=row, column=8).value or 0.0
-        assert u + v == pytest.approx(h, abs=0.01), member.username
+        assert w + x == pytest.approx(h, abs=0.01), member.username
     wb.close()
 
 
@@ -626,9 +768,9 @@ def test_strong_red_still_outranks_amber_after_renumbering(tmp_path):
     out = tmp_path / "w.xlsx"
     write_workbook(sample_report(), out)
     sheet1 = zipfile.ZipFile(out).read("xl/worksheets/sheet1.xml").decode()
-    block = re.search(r'<conditionalFormatting sqref="R\d+:R\d+">.*?</conditionalFormatting>',
+    block = re.search(r'<conditionalFormatting sqref="T\d+:T\d+">.*?</conditionalFormatting>',
                       sheet1, re.S)
-    assert block, "the R-column conditional formatting is missing"
+    assert block, "the T-column conditional formatting is missing"
     rules = re.findall(r"<cfRule[^>]*>", block.group(0))
     strong = [int(re.search(r'priority="(\d+)"', r).group(1))
               for r in rules if "stopIfTrue" in r]
@@ -636,3 +778,96 @@ def test_strong_red_still_outranks_amber_after_renumbering(tmp_path):
              for r in rules if "stopIfTrue" not in r]
     assert strong and amber, f"expected both rules, got {rules}"
     assert min(strong) < min(amber), "amber would now win over strong red"
+
+
+# --- department banding, bold totals and wrapping --------------------------
+
+def test_each_department_is_boxed_so_the_teams_can_be_told_apart():
+    """A medium box around every department block, hairlines inside it.
+
+    The operator's requirement was that someone who knows nothing about the sheet
+    can still see where one team ends and the next begins. Borders are a per-cell
+    property in Excel, so this checks the edges resolve correctly: the department
+    row gets the top edge, the last member the bottom, and both outer columns carry
+    the side edges all the way down.
+    """
+    ws = sheet_for(sample_report())
+    dept_row, first_member, last_member = 3, 4, 5
+    assert ws.cell(row=dept_row, column=1).value == "Business Services"
+
+    top = ws.cell(row=dept_row, column=1).border
+    assert top.top.style == "medium" and top.left.style == "medium"
+    assert top.bottom.style == "hair", "the members below are inside the same box"
+
+    bottom = ws.cell(row=last_member, column=1).border
+    assert bottom.bottom.style == "medium"
+
+    for row in (dept_row, first_member, last_member):
+        assert ws.cell(row=row, column=1).border.left.style == "medium"
+        assert ws.cell(row=row, column=24).border.right.style == "medium"
+
+
+def test_a_single_member_department_is_still_a_closed_box():
+    """One department row plus one member: top and bottom must both be edges.
+
+    The middle case works by accident on a multi-member block; a block of two rows
+    has no interior at all, and an off-by-one in the edge logic leaves it open.
+    """
+    ws = sheet_for(sample_report())
+    sqa = next(r for r in range(3, ws.max_row + 1)
+               if ws.cell(row=r, column=1).value == "SQA")
+    assert ws.cell(row=sqa, column=1).border.top.style == "medium"
+    assert ws.cell(row=sqa + 1, column=1).value == "slena"
+    assert ws.cell(row=sqa + 1, column=1).border.bottom.style == "medium"
+
+
+def test_department_and_grand_total_rows_are_bold_and_filled():
+    ws = sheet_for(sample_report())
+    total_row = ws.max_row
+    assert ws.cell(row=total_row, column=1).value == "Grand Total"
+    for column in (1, 8, 13):
+        assert ws.cell(row=3, column=column).font.bold is True
+        assert ws.cell(row=total_row, column=column).font.bold is True
+    assert ws.cell(row=3, column=1).fill.start_color.rgb == "FFDCE3F2"
+    assert ws.cell(row=total_row, column=1).fill.start_color.rgb == "FFBFCBE5"
+    assert ws.cell(row=4, column=1).font.bold in (False, None)
+
+
+def test_headers_wrap_so_the_columns_stay_narrow():
+    """Without wrapping, "Number of Non Compliant weeks in Past 4 weeks" sets its
+    column to the width of the sentence and the sheet runs several screens wide."""
+    ws = sheet_for(sample_report())
+    assert ws["T2"].alignment.wrap_text is True
+    assert ws["A2"].alignment.wrap_text is True
+    assert ws.row_dimensions[2].height >= 60, "the wrapped header would be cut off"
+    assert ws.column_dimensions["T"].width <= 16
+    assert ws.column_dimensions["A"].width >= 18, "names still need room"
+
+
+def test_numbers_are_right_aligned_and_names_are_not():
+    ws = sheet_for(sample_report())
+    assert ws["H4"].alignment.horizontal == "right"
+    assert ws["A4"].alignment.horizontal == "left"
+
+
+def test_the_grand_total_carries_both_new_columns():
+    """M and N both roll down to the Grand Total, unlike on the department rows.
+
+    M is the company's actual hours -- the same figure as H, reached from the member
+    M cells rather than the day columns, which is what makes it a cross-check -- and
+    N the gap against L on the same sign convention as every member row.
+    """
+    ws = sheet_for(sample_report())
+    total_row = ws.max_row
+    m = str(ws.cell(row=total_row, column=13).value)
+    n = str(ws.cell(row=total_row, column=14).value)
+    assert m.startswith("=SUM(M") and f"M{total_row}" not in m
+    assert n == f"=(L{total_row}-M{total_row})*-1"
+
+
+def test_a_one_member_department_sums_without_a_range_of_one():
+    """"=K6", not "=K6:K6". Both are valid; only one reads like it was meant."""
+    ws = sheet_for(sample_report())
+    total_row = ws.max_row
+    assert ":" not in str(ws.cell(row=total_row, column=11).value).split("SUM(")[1] \
+        .rstrip(")").split(",")[-1]

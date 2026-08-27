@@ -6,7 +6,7 @@ indistinguishable from the ones the team already reads.
 from __future__ import annotations
 
 from openpyxl.formatting.rule import CellIsRule
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 BRAND = "FF51639E"
 BRAND_DEEP = "FF3F4F82"
@@ -20,6 +20,40 @@ BOLD = Font(bold=True)
 
 DATE_FORMAT = "mm-dd-yy"
 HOURS_FORMAT = "0.00"
+# Signed, so a surplus reads "+2.40" and a shortfall "-2.42". Without the leading
+# sign a positive difference is indistinguishable at a glance from a figure that
+# simply has not been compared to anything.
+DIFFERENCE_FORMAT = "+0.00;-0.00;0.00"
+
+# --- wrapping and alignment
+#
+# Every header wraps. Before this, "Number of Non Compliant weeks in Past 4 weeks"
+# forced its column to the width of the sentence, so a sheet of two-digit numbers
+# was several screens wide and could not be read without scrolling past the names.
+WRAP_HEADER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+WRAP_LEFT = Alignment(horizontal="left", vertical="center", wrap_text=True)
+NUMBER_ALIGN = Alignment(horizontal="right", vertical="center")
+
+# --- department banding
+#
+# A box around each department, so a reader who knows nothing about the sheet can
+# see where one team ends and the next begins without reading a single name. The
+# outline is the brand blue at full weight; the interior lines are hairlines, which
+# separate rows without turning the block into a grid that competes with the data.
+_EDGE = Side(style="medium", color=BRAND_DEEP)
+_INNER = Side(style="hair", color="FFBFBFBF")
+
+DEPT_TOP = Border(top=_EDGE, left=_EDGE, right=_EDGE, bottom=_INNER)
+DEPT_MIDDLE = Border(top=_INNER, left=_EDGE, right=_EDGE, bottom=_INNER)
+DEPT_BOTTOM = Border(top=_INNER, left=_EDGE, right=_EDGE, bottom=_EDGE)
+DEPT_ONLY_ROW = Border(top=_EDGE, left=_EDGE, right=_EDGE, bottom=_EDGE)
+
+# The department's own subtotal row: same box, and a fill so the band reads as a
+# heading for the members beneath it rather than another member among them.
+DEPT_FILL = PatternFill(start_color="FFDCE3F2", end_color="FFDCE3F2",
+                        fill_type="solid")
+TOTAL_FILL = PatternFill(start_color="FFBFCBE5", end_color="FFBFCBE5",
+                         fill_type="solid")
 
 # Public, unlike the other rule colours below: the GUI preview panel (Task 8)
 # must flag a below-threshold average the same red the workbook renders it in,
@@ -34,6 +68,16 @@ _AMBER_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_typ
 _AMBER_FONT = Font(color="FF9C5700")
 _STRONG_FILL = PatternFill(start_color="FFFF8A8A", end_color="FFFF8A8A", fill_type="solid")
 _STRONG_FONT = Font(color="FF7F0000", bold=True)
+_YELLOW_FILL = PatternFill(start_color="FFFFEB9C", end_color="FFFFEB9C", fill_type="solid")
+_YELLOW_FONT = Font(color="FF9C5700")
+
+# How far below the threshold still counts as "nearly there" rather than short.
+# With the default threshold of 7.0 this is the 6.90-6.99 band the operator asked
+# to see in yellow: close enough that chasing it would be noise, far enough that
+# it should not read as clean either. Derived from the threshold rather than hard
+# -coded at 6.9, so lowering red_threshold moves the amber band with it instead of
+# silently leaving it stranded above the red one.
+NEAR_MISS_BAND = 0.1
 
 
 def _num(value: float) -> str:
@@ -77,3 +121,44 @@ def strong_red_rule(band: int) -> CellIsRule:
                       fill=_STRONG_FILL, font=_STRONG_FONT, stopIfTrue=True)
     rule.priority = 1
     return rule
+
+
+def near_miss_rule(threshold: float) -> CellIsRule:
+    """Average below the threshold but close to it — yellow, not red.
+
+    priority=3, below average_red_rule's 2, and the band is expressed as "below
+    the threshold" rather than "between 6.90 and 6.99". A `between` rule cannot
+    state this correctly: Excel's between is inclusive at both ends, so
+    between(6.9, 7) would paint a clean 7.00 yellow, and between(6.9, 6.99) leaves
+    6.995 -- which displays as 7.00 but is a shortfall -- with no colour at all.
+    Letting the red rule stop first partitions the range exactly, with no gap and
+    no arithmetic on the upper edge.
+    """
+    rule = CellIsRule(operator="lessThan", formula=[_num(threshold)],
+                      fill=_YELLOW_FILL, font=_YELLOW_FONT)
+    rule.priority = 3
+    return rule
+
+
+def average_red_rule(threshold: float, band: float = NEAR_MISS_BAND) -> CellIsRule:
+    """Average far enough below the threshold to be a real shortfall.
+
+    priority=2 with stopIfTrue, so a cell this rule matches is never also
+    considered by near_miss_rule() -- which is deliberately the wider condition.
+    Pinned for the same reason strong_red_rule() is: precedence must not depend on
+    which add() call reached the sheet first.
+    """
+    rule = CellIsRule(operator="lessThan", formula=[_num(threshold - band)],
+                      fill=_RED_FILL, font=_RED_FONT, stopIfTrue=True)
+    rule.priority = 2
+    return rule
+
+
+def shortfall_rule() -> CellIsRule:
+    """Difference below zero — fewer hours than expected.
+
+    Zero is not a shortfall, so this is strictly less than: someone who met their
+    expectation exactly is not flagged for it.
+    """
+    return CellIsRule(operator="lessThan", formula=["0"],
+                      fill=_RED_FILL, font=_RED_FONT)

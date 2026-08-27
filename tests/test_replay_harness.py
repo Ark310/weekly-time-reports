@@ -52,15 +52,15 @@ def test_samples_cover_the_weeks_we_have_workbooks_for():
 
 
 def test_compare_reports_nothing_when_the_numbers_agree():
-    expected = {"oakes": {"H": 35.63, "M": 8.172}}
-    actual = {"oakes": {"H": 35.63, "M": 8.172}}
+    expected = {"oakes": {"H": 35.63, "Average": 8.172}}
+    actual = {"oakes": {"H": 35.63, "Average": 8.172}}
     assert compare(expected, actual) == []
 
 
 def test_compare_tolerates_rounding_but_catches_real_differences():
-    expected = {"oakes": {"H": 35.63, "M": 8.172}}
-    assert compare(expected, {"oakes": {"H": 35.634, "M": 8.1723}}) == []
-    diffs = compare(expected, {"oakes": {"H": 30.00, "M": 8.172}})
+    expected = {"oakes": {"H": 35.63, "Average": 8.172}}
+    assert compare(expected, {"oakes": {"H": 35.634, "Average": 8.1723}}) == []
+    diffs = compare(expected, {"oakes": {"H": 30.00, "Average": 8.172}})
     assert len(diffs) == 1 and "oakes" in diffs[0] and "H" in diffs[0]
 
 
@@ -71,8 +71,8 @@ def test_compare_flags_people_present_on_only_one_side():
 
 
 def test_compare_handles_na_on_both_sides():
-    assert compare({"slena": {"M": "N/A"}}, {"slena": {"M": "N/A"}}) == []
-    assert len(compare({"slena": {"M": "N/A"}}, {"slena": {"M": 3.0}})) == 1
+    assert compare({"slena": {"Average": "N/A"}}, {"slena": {"Average": "N/A"}}) == []
+    assert len(compare({"slena": {"Average": "N/A"}}, {"slena": {"Average": 3.0}})) == 1
 
 
 # ------------------------------------------------------- audit_department_formulas
@@ -248,7 +248,7 @@ def test_rendered_values_come_from_the_workbook_not_the_model(tmp_path):
     assert "slena" in values
     # K is emitted as =MAX(I-J,0); evaluate it from the sheet's own I and J.
     assert values["slena"]["K"] >= 0.0
-    assert values["slena"]["M"] == NA
+    assert values["slena"]["Average"] == NA
 
 
 def test_m_is_evaluated_so_a_wrong_cell_reference_is_caught():
