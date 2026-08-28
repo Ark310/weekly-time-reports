@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, timedelta
 
-from wtr.core.absence import absence_by_user
+from wtr.core.absence import absence_by_user, late_instances
 from wtr.core.calendar import (
     holiday_dates, ignored_reason, monday_of, prior_windows, regular_days,
     week_label, week_window,
@@ -209,6 +209,10 @@ def build_report(
     split = billable_split(ledger_rows, window, alias_map)
     holidays = holiday_dates(window, calendar_entries, settings)
     absences, leave_devs = absence_by_user(leaves, window, holidays, alias_map, settings)
+    # Counted separately from `absences`, which keeps one entry per day at the
+    # largest weight -- a half day and a late on one date would otherwise lose the
+    # late entirely. See absence.late_instances.
+    lates = late_instances(leaves, window, alias_map)
     reg = regular_days(window, calendar_entries, settings)
 
     # --- member rows, grouped by department
@@ -225,6 +229,7 @@ def build_report(
         billable, nonbillable = split.get(entry.username, (0.0, 0.0))
         member.billable_hours = billable
         member.nonbillable_hours = nonbillable
+        member.late_count = lates.get(entry.username, 0)
         by_dept[entry.department].append(member)
 
     # --- history: three prior windows through the identical pipeline

@@ -101,6 +101,10 @@ class MemberRow:
     # raised AttributeError instead of reading zero.
     billable_hours: float = 0.0           # column W
     nonbillable_hours: float = 0.0        # column X
+    # Column Y. Days this week carrying a LateIn/EarlyOut, which deducts nothing
+    # from J -- the count IS the record of it, which is why it needs its own column
+    # rather than being inferred from the absence markers.
+    late_count: int = 0
 
     @property
     def is_reporting(self) -> bool:
@@ -180,6 +184,10 @@ class DeptRow:
     def expected_hours(self) -> float:
         return sum(m.expected_hours for m in self.members)
 
+    @property
+    def late_count(self) -> int:
+        return sum(m.late_count for m in self.members)
+
 
 @dataclass
 class WeeklyReport:
@@ -219,3 +227,7 @@ class WeeklyReport:
     def difference_total(self) -> float:
         """Company-wide hours over/under expectation, same sign convention as N."""
         return self.grand_total - self.expected_total
+
+    @property
+    def late_total(self) -> int:
+        return sum(m.late_count for m in self.members)

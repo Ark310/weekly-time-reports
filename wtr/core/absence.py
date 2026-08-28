@@ -17,10 +17,43 @@ SUNDAY = 6
 # lowercased portal leave type -> marker written into the cell
 LEAVE_LABELS: dict[str, str] = {
     "leave": "ON LEAVE",
+    "absent": "ABSENT",
     "sick": "SICK",
     "half day": "HALF DAY",
+    "latein/earlyout": "LATE IN / EARLY OUT",
 }
 HALF_DAY = "half day"
+LATE = "latein/earlyout"
+
+# How much of a working day each type removes from the baseline. ONE table, read by
+# the engine, the Rules tab and the docs alike -- the weight used to be an inline
+# conditional, which is how a type nobody had told the engine about ended up
+# costing a full day.
+#
+# LateIn/EarlyOut is 0 on purpose and it is the whole point of the type: being late
+# does not excuse the day, it means less of it was delivered. Weighted anything
+# above zero it would SHRINK Expected Work Days, which raises the average and makes
+# a late person read better than a punctual one. Measured before the fix: it would
+# have moved quinlan from 6.72 (red) to 7.60 (clean) without her working a minute more.
+#
+# `half day` is absent from this table on purpose -- it comes from
+# settings.half_day_weight, which the operator can change. Everything unknown falls
+# to 1.0 AND raises a deviation, so a new portal type is loud rather than silent.
+LEAVE_WEIGHTS: dict[str, float] = {
+    "leave": 1.0,
+    "absent": 1.0,
+    "sick": 1.0,
+    LATE: 0.0,
+}
+UNKNOWN_WEIGHT = 1.0
+
+
+def leave_weight(leave_type: str, settings: Settings) -> float:
+    """Days deducted by one leave record. The single source for every caller."""
+    key = (leave_type or "").strip().lower()
+    if key == HALF_DAY:
+        return settings.half_day_weight
+    return LEAVE_WEIGHTS.get(key, UNKNOWN_WEIGHT)
 
 
 def _dates_in(record: LeaveRecord, window: Sequence[date]) -> Iterable[date]:
@@ -93,7 +126,7 @@ def absence_by_user(
                     "unknown_leave_type", f"{user} {record.leave_type!r}",
                     "unrecognised leave type; counted as a full day"))
             label = "ON LEAVE"
-        weight = settings.half_day_weight if key == HALF_DAY else 1.0
+        weight = leave_weight(key, settings)
 
         for day in _dates_in(record, window):
             if day not in in_window or day.weekday() == SUNDAY or day in holiday_dates:
@@ -111,6 +144,41 @@ def absent_days(per_date: Mapping[date, Absence]) -> float:
     return float(sum(a.weight for a in per_date.values()))
 
 
+def late_instances(
+    leaves: Iterable[LeaveRecord],
+    window: Sequence[date],
+    alias_map: Mapping[str, str],
+) -> dict[str, int]:
+    """Per canonical user, how many DAYS in the window carry a LateIn/EarlyOut.
+
+    Counted separately from `absence_by_user` rather than read back off it, because
+    that function keeps one absence per day at the largest weight -- so xavier, who was
+    on a half day AND late on 2026-08-24, ends up labelled HALF DAY and his late
+    would vanish. They are two different facts about one day and both are recorded.
+
+    DAYS, not records: tremont has two LateIn rows for 2026-08-24 (IDs 940 and 993)
+    and that is one late day, not two. Same rule the absence side already uses.
+    """
+    per_user: dict[str, set[date]] = {}
+    for record in leaves:
+        if (record.leave_type or "").strip().lower() != LATE:
+            continue
+        if record.to_date < record.from_date:
+            continue
+        user = alias_map.get((record.user or "").strip().lower())
+        if user is None:
+            continue
+        for day in window:
+            # No Sunday check and no window check here, deliberately: `window`
+            # IS the Mon-Sat window, so neither can fire. A guard that cannot
+            # fire reads like a rule being enforced when nothing is enforcing
+            # it -- and a test written against it passes whether it is there or
+            # not, which is exactly what happened to the first version of this.
+            if record.from_date <= day <= record.to_date:
+                per_user.setdefault(user, set()).add(day)
+    return {user: len(days) for user, days in per_user.items()}
+
+
 def leave_weight_table(settings: Settings) -> list[tuple[str, str, float, str]]:
     """(portal leave type, marker in the cell, weight, note) for every leave type.
 
@@ -124,13 +192,20 @@ def leave_weight_table(settings: Settings) -> list[tuple[str, str, float, str]]:
     manual sheet's COUNTIF, and a reader needs to know that anything the tool does
     not recognise costs a FULL day rather than being ignored.
     """
+    notes = {
+        "leave": "a whole working day",
+        "absent": "a whole working day",
+        "sick": "a whole working day",
+        HALF_DAY: "from the Half-day weight setting above",
+        LATE: "being late does not excuse the day - the expectation stands, and the "
+              "shortfall shows in Difference instead. Counted in its own column.",
+    }
     rows: list[tuple[str, str, float, str]] = []
     for key, label in LEAVE_LABELS.items():
-        weight = settings.half_day_weight if key == HALF_DAY else 1.0
-        note = ("from the Half-day weight setting above" if key == HALF_DAY
-                else "a whole working day")
-        rows.append((key.title(), label, weight, note))
-    rows.append(("anything else", "ON LEAVE", 1.0,
+        rows.append((key.title() if key != LATE else "LateIn/EarlyOut",
+                     label, leave_weight(key, settings),
+                     notes.get(key, "a whole working day")))
+    rows.append(("anything else", "ON LEAVE", UNKNOWN_WEIGHT,
                  "counted as a full day and reported as a deviation, never dropped"))
     return rows
 
