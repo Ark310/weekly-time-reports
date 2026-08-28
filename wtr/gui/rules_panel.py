@@ -33,12 +33,15 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QDoubleSpinBox, QFormLayout, QFrame, QHeaderView, QLabel, QScrollArea,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from wtr.core.absence import WEIGHT_RULES, leave_weight_table
+from wtr.core.model import Settings
+from wtr.gui import palette
 from wtr.store import holidays as holiday_store
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
@@ -57,6 +60,7 @@ FIELDS = (
 
 WEIGHT_COLUMNS = ("Leave type on the portal", "Shown in the cell as",
                   "Days deducted", "Why")
+THRESHOLD_COLUMNS = ("Tier", "Average Daily Recorded Hours", "Shown as", "Meaning")
 HOLIDAY_COLUMNS = ("Date", "Day", "Holiday", "Applies to")
 HOLIDAY_LIMIT = 12
 
@@ -145,6 +149,15 @@ class RulesPanel(QWidget):
             form.addRow(label, spin)
         layout.addWidget(form_host)
 
+        layout.addWidget(_heading("Flag thresholds"))
+        self.thresholds = _read_only_table(THRESHOLD_COLUMNS)
+        layout.addWidget(self.thresholds)
+        layout.addWidget(_note(
+            "The two tiers are read off the Average Daily Recorded Hours column. "
+            "They are deliberately not one rule: a shortfall of a few minutes and a "
+            "shortfall of an hour are different conversations, and colouring them "
+            "the same makes the red mean less."))
+
         layout.addWidget(_heading("Weight of a leave"))
         layout.addWidget(_note(
             "What each kind of absence costs. Expected Work Days is the baseline "
@@ -176,6 +189,7 @@ class RulesPanel(QWidget):
         outer.addWidget(scroll)
 
         self._fill_weight_rules()
+        self._fill_thresholds(Settings())
         self.refresh_holidays()
 
     # ------------------------------------------------------------------ state
@@ -194,6 +208,7 @@ class RulesPanel(QWidget):
         finally:
             self._applying = False
         self._fill_weights(self._state.settings)
+        self._fill_thresholds(self._state.settings)
         self.refresh_holidays()
 
     # ---------------------------------------------------------------- filling
@@ -210,6 +225,50 @@ class RulesPanel(QWidget):
                                           | Qt.AlignmentFlag.AlignVCenter)
                 self.weights.setItem(row, column, item)
         _fit_height(self.weights)
+
+    def _fill_thresholds(self, settings) -> None:
+        """Red, amber and clean, with the actual numbers rather than a description.
+
+        Spelled out because the boundary is the whole point and it is easy to state
+        loosely: "below 7" covers both tiers, and "6.90 or above is amber" would
+        make 8.00 amber too. The band is half-open -- 6.90 IS amber, 7.00 is not.
+        """
+        from wtr.report import brand
+
+        threshold = settings.red_threshold
+        near = threshold - brand.NEAR_MISS_BAND
+        rows = [
+            ("Red flag", f"below {near:.2f}", "red fill, dark red text",
+             "A real shortfall. Worth asking about."),
+            ("Amber", f"{near:.2f} up to but not including {threshold:.2f}",
+             "amber fill, brown text",
+             "A near miss - close enough that chasing it would be noise."),
+            ("Clean", f"{threshold:.2f} and above", "no fill",
+             "Met the standard working day."),
+        ]
+        self.thresholds.setRowCount(len(rows))
+        for row, values in enumerate(rows):
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                if column == 0:
+                    tint = (palette.RED_FLAG_BG if row == 0
+                            else palette.AMBER_FLAG_BG if row == 1 else None)
+                    ink = (palette.RED_FLAG_FG if row == 0
+                           else palette.AMBER_FLAG_FG if row == 1 else None)
+                    if tint:
+                        # Tinted in the same pair the grid uses, so the row is
+                        # recognisable as the colour it describes.
+                        item.setBackground(QBrush(QColor(tint)))
+                        item.setForeground(QBrush(QColor(ink)))
+                self.thresholds.setItem(row, column, item)
+        _fit_height(self.thresholds)
+
+    def threshold_row_count(self) -> int:
+        return self.thresholds.rowCount()
+
+    def threshold_cell(self, row: int, column: int) -> str:
+        item = self.thresholds.item(row, column)
+        return "" if item is None else item.text()
 
     def _fill_weight_rules(self) -> None:
         self.weight_rules.setText(

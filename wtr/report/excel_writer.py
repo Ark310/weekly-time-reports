@@ -47,7 +47,8 @@ U_COL = 21              # U  Average Actual Hours in the past 4 weeks
 V_COL = 22              # V  Team Count
 W_COL = 23              # W  Billable Hours
 X_COL = 24              # X  Non-Billable Hours
-LAST_COL = X_COL
+Y_COL = 25              # Y  Number of LateIn/EarlyOut this Week
+LAST_COL = Y_COL
 
 # M and N are new, and they were inserted in the MIDDLE rather than appended --
 # the opposite of the rule that put Billable/Non-Billable at the far right. The
@@ -62,6 +63,7 @@ COL_WIDTHS = {
     "A": 22, "B": 9, "C": 9, "D": 9, "E": 9, "F": 9, "G": 9, "H": 11,
     "I": 11, "J": 12, "K": 12, "L": 12, "M": 12, "N": 10, "O": 12, "P": 11,
     "Q": 12, "R": 12, "S": 12, "T": 13, "U": 13, "V": 9, "W": 11, "X": 12,
+    "Y": 13,
 }
 # Tall enough for the longest header to wrap inside a 13-wide column: "Number of Non
 # Compliant weeks in Past 4 weeks" takes four lines there. Left to Excel's default
@@ -80,6 +82,7 @@ def _write_banner_and_headers(ws: Worksheet, report: WeeklyReport) -> None:
     _banner(ws, I_COL, "TIME OBSERVATION")
     _banner(ws, Q_COL, "Average hours per expect work Day PAST 4 WEEKS")
     _banner(ws, W_COL, "BILLABLE SPLIT")
+    _banner(ws, Y_COL, "PUNCTUALITY")
 
     def header(column: int, value):
         cell = ws.cell(row=HEADER_ROW, column=column, value=value)
@@ -109,6 +112,7 @@ def _write_banner_and_headers(ws: Worksheet, report: WeeklyReport) -> None:
     header(V_COL, "Team Count")
     header(W_COL, "Billable Hours")
     header(X_COL, "Non-Billable Hours")
+    header(Y_COL, "Number of LateIn/EarlyOut this Week")
     ws.row_dimensions[HEADER_ROW].height = HEADER_ROW_HEIGHT
 
 
@@ -179,6 +183,12 @@ def _write_member(ws: Worksheet, row: int, member: MemberRow,
         number(T_COL, member.occurrence, "0")
     if member.avg_4wk is not None:             # populated only when T > 0
         number(U_COL, round(member.avg_4wk, 4))
+
+    # A COUNT, so "0" not "0.00" -- rendering a headcount to two decimals beside
+    # ten columns of hours invites it being read as hours. Blank at zero, matching
+    # the non-compliance count in T: a column of noughts hides the ones that matter.
+    if member.late_count:
+        number(Y_COL, member.late_count, "0")
 
 
 def _num(value: float) -> str:
@@ -253,6 +263,7 @@ def _write_department_totals(ws: Worksheet, dept_row: int,
     # exactly this department's member rows, the same way O and V prove themselves.
     _bold_number(ws, dept_row, W_COL, f"=SUM(W{first_member}:W{last_member})")
     _bold_number(ws, dept_row, X_COL, f"=SUM(X{first_member}:X{last_member})")
+    _bold_number(ws, dept_row, Y_COL, f"=SUM(Y{first_member}:Y{last_member})", "0")
 
 
 def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
@@ -329,6 +340,7 @@ def _write_grand_total(ws: Worksheet, report: WeeklyReport, total_row: int,
         _bold_number(ws, total_row, O_COL, f"=AVERAGE({over_members('O')})")
         team_counts = ",".join(f"V{r}" for r in dept_rows)
         _bold_number(ws, total_row, V_COL, f"=SUM({team_counts})", "0")
+        _bold_number(ws, total_row, Y_COL, f"=SUM({over_members('Y')})", "0")
         for letter, column in (("W", W_COL), ("X", X_COL)):
             # Summed over MEMBER rows, not department rows -- summing the department
             # subtotals would double-count if a department row were ever included in

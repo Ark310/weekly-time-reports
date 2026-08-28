@@ -65,6 +65,10 @@ MEMBER_COLUMNS: tuple[tuple[str, int], ...] = (
     ("Average Daily\nRecorded Hours", 115),
     ("Billable\nHours", 90),
     ("Non-Billable\nHours", 100),
+    # The break falls where a SPACE belongs. Wrapping after the slash flattened
+    # to "LateIn/ EarlyOut" on the clipboard, which no longer matched the
+    # workbook heading it is supposed to be identical to.
+    ("Number of LateIn/EarlyOut\nthis Week", 130),
 )
 # Flattened, for lookups and for anything that needs the real heading text.
 MEMBER_COLUMN_NAMES: tuple[str, ...] = tuple(
@@ -239,6 +243,9 @@ class PreviewPane(QWidget):
                 # who was on approved leave.
                 NA if average is None else f"{average:.4f}",
                 f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
+                # Blank at zero, matching the workbook and the PDF: a column of
+                # noughts hides the handful of rows that carry something.
+                str(member.late_count) if member.late_count else "",
             )
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)

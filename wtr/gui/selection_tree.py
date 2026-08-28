@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
@@ -40,15 +40,24 @@ class SelectionTree(QWidget):
         self.filter_box.setPlaceholderText("Filter by name…")
         self.filter_box.textChanged.connect(self._on_filter_changed)
 
+        # The count lives in its own COLUMN, not appended to the department's
+        # label. The label round-trips through _department_from_label to find which
+        # department a checkbox belongs to, so "Development 16 of 18" would have to
+        # be parsed back apart -- and a department genuinely named with a digit
+        # would break it. A second column cannot collide with anything.
+        self.summary = QLabel("")
+        self.summary.setObjectName("headerSubtitle")
+
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(1)
-        self.tree.setHeaderLabels(["Department / member"])
+        self.tree.setColumnCount(2)
+        self.tree.setHeaderLabels(["Department / member", "Selected"])
         self.tree.itemChanged.connect(self._on_item_changed)
         from wtr.gui.gridcopy import enable_copy
         enable_copy(self.tree)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.summary)
         layout.addWidget(self.filter_box)
         layout.addWidget(self.tree)
 
@@ -68,6 +77,34 @@ class SelectionTree(QWidget):
 
     # ------------------------------------------------------------------ render
 
+    def _refresh_summary(self) -> None:
+        """"45 of 80 people selected" -- the number the report will actually cover.
+
+        Over the whole roster, deliberately, so it stays the answer to "how many am
+        I about to report on" whatever is typed in the filter box.
+        """
+        if self._state is None:
+            return
+        total = sum(len(members) for members in self._state.departments().values())
+        picked = sum(1 for members in self._state.departments().values()
+                     for m in members if m.username in self._state.selected)
+        departments = len(self._state.departments())
+        self.summary.setText(
+            f"{picked} of {total} people selected, across {departments} department(s)."
+            if picked else
+            f"Nobody selected yet - {total} people on the roster.")
+
+    def summary_text(self) -> str:
+        return self.summary.text()
+
+    def department_count_text(self, department: str) -> str:
+        """The "n of m" shown beside `department`, for tests and probes."""
+        for index in range(self.tree.topLevelItemCount()):
+            node = self.tree.topLevelItem(index)
+            if _department_from_label(node.text(0)) == department:
+                return node.text(1)
+        return ""
+
     def refresh(self) -> None:
         """Rebuild from `AppState`. Cheap enough at 78 members to do wholesale,
         which avoids a partial-update path that could drift from the state."""
@@ -82,7 +119,13 @@ class SelectionTree(QWidget):
                 shown = [m for m in members if m.username in visible]
                 if not shown:
                     continue
-                node = QTreeWidgetItem([_department_label(department)])
+                # Counted over the WHOLE department, not the filtered view: while
+                # a filter is typed the tree shows a subset, and a count that shrank
+                # with it would read as people having been deselected.
+                picked = sum(1 for m in members
+                             if m.username in self._state.selected)
+                node = QTreeWidgetItem([_department_label(department),
+                                        f"{picked} of {len(members)}"])
                 node.setFlags(node.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 node.setCheckState(0, _CHECK_STATES[
                     self._state.department_check_state(department)])
@@ -96,6 +139,7 @@ class SelectionTree(QWidget):
                     node.addChild(child)
                 self.tree.addTopLevelItem(node)
                 node.setExpanded(True)
+            self._refresh_summary()
         finally:
             self._applying = False
 
@@ -140,9 +184,12 @@ class SelectionTree(QWidget):
         try:
             for i in range(self.tree.topLevelItemCount()):
                 node = self.tree.topLevelItem(i)
+                department = _department_from_label(node.text(0))
                 node.setCheckState(0, _CHECK_STATES[
-                    self._state.department_check_state(
-                        _department_from_label(node.text(0)))])
+                    self._state.department_check_state(department)])
+                members = self._state.departments().get(department, [])
+                node.setText(1, f"{sum(1 for m in members if m.username in self._state.selected)}"
+                                f" of {len(members)}")
                 for j in range(node.childCount()):
                     child = node.child(j)
                     child.setCheckState(0, _CHECK_STATES[

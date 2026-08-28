@@ -35,65 +35,77 @@ if TYPE_CHECKING:                       # pragma: no cover - typing only
 
 # Page geometry, in device pixels at the resolution set below.
 RESOLUTION = 150
-MARGIN_MM = 12.0
+MARGIN_MM = 10.0
+# Landscape, so the workbook's full column names fit at a readable size. On
+# portrait A4 the longest of them ("Number of LateIn/EarlyOut this Week") is wider
+# than the whole column it would sit in, and the only way to show it is to wrap it
+# over four lines and starve the numbers underneath.
+PAGE_ORIENTATION_LANDSCAPE = True
 
+# (heading, relative width, alignment)
+#
+# The headings are the WORKBOOK'S OWN, word for word, because the operator reads the
+# two side by side and an abbreviation here is one more thing to translate. They fit
+# because the page is LANDSCAPE -- on portrait A4 the full names could only be shown
+# by wrapping them over four lines in columns too narrow for the numbers underneath.
+#
+# Still no Department column: it repeated the band's own text on every row and cost
+# ~17% of the width, which is what forced the others to clip in the first place.
+#
+# Order follows the workbook: H, I, J, K, L, N, O, W, X, then the new Y.
 MEMBER_COLUMNS: tuple[tuple[str, float, str], ...] = (
-    # (heading, relative width, alignment)
-    #
-    # No Department column: it repeated the department band's own text on every
-    # single row and spent ~17% of the page width doing it, which is what left the
-    # remaining columns too narrow and clipping.
-    #
-    # Column ORDER follows the workbook so the two documents read the same way --
-    # Total (H), Total Work days (I), Approved Absent (J), Expected Work Days (K),
-    # Expected Hours (L), Difference (N), Average (O), billable split (W, X). The
-    # headings are abbreviated because a page is not a spreadsheet: the workbook's
-    # "Number of Non Compliant weeks in Past 4 weeks" cannot be a column heading on
-    # A4 at a readable size, and Appendix A carries the full wording for every one.
-    ("Member", 3.0, "l"),
-    ("Total", 1.15, "r"),
-    ("Reg", 0.8, "r"),
-    ("Abs", 0.8, "r"),
-    ("Rep", 0.8, "r"),
-    ("Expected", 1.15, "r"),
-    ("Diff", 1.0, "r"),
-    ("Avg/day", 1.1, "r"),
-    ("Billable", 1.15, "r"),
-    ("Non-bill", 1.15, "r"),
+    ("Row Labels", 2.6, "l"),
+    ("Grand Total", 1.05, "r"),
+    ("Total Work days this week", 1.35, "r"),
+    ("Approved Absent days for the Week", 1.6, "r"),
+    ("Expected Work Days for the Week", 1.55, "r"),
+    ("Expected Hours for the Week", 1.4, "r"),
+    ("Difference", 1.0, "r"),
+    ("Average Daily Recorded Hours", 1.5, "r"),
+    ("Billable Hours", 1.1, "r"),
+    ("Non-Billable Hours", 1.25, "r"),
+    ("Number of LateIn/EarlyOut this Week", 1.5, "r"),
 )
 
+# Keyed on the column's own heading, so a reader looks up exactly the words above
+# the number. The headings are no longer abbreviated, so this explains what each
+# figure MEANS rather than what a short label stands for.
 GLOSSARY: tuple[tuple[str, str], ...] = (
-    ("Reg - Regular Days",
-     "The working-day baseline for the week, normally 4.86, reduced by any public "
-     "holiday that applies to the member's location."),
-    ("Abs - Absent days",
-     "Days lost to recorded leave. A half day counts as 0.5."),
-    ("Rep - Days Reported",
-     "Regular Days minus Absent, floored at zero. This is the divisor for the "
-     "average, so nobody is measured against days they were away."),
-    ("Expected",
-     "Days Reported multiplied by the standard working day, so approved leave and "
-     "holidays lower the expectation rather than making someone look short."),
-    ("Diff - Difference",
-     "Actual hours minus Expected, so a surplus is positive and only a shortfall "
-     "is negative. This is the workbook's column N, on the same sign convention: "
-     "positive is good and is never flagged."),
-    ("Avg/day",
-     "Total hours divided by Days Reported. Shown as N/A when there were no "
+    ("Total Work days this week",
+     "The working-day baseline, normally 4.86, reduced by any public holiday that "
+     "applies to the member's location."),
+    ("Approved Absent days for the Week",
+     "Days lost to recorded leave. Leave, Sick and Absent count 1.00; a Half Day "
+     "counts 0.50; LateIn/EarlyOut counts 0.00. Where two records fall on one day, "
+     "the larger weight applies and the day is counted once."),
+    ("Expected Work Days for the Week",
+     "Total Work days minus Approved Absent, floored at zero. This is the divisor "
+     "for the average, so nobody is measured against days they were away."),
+    ("Expected Hours for the Week",
+     "Expected Work Days multiplied by the standard working day. Approved leave "
+     "lowers this; being late does not \u2014 a late day was still owed in full."),
+    ("Difference",
+     "Actual hours minus Expected Hours, so a surplus reads positive and only a "
+     "shortfall is negative and flagged."),
+    ("Average Daily Recorded Hours",
+     "Total hours divided by Expected Work Days. Shown as N/A when there were no "
      "reportable days at all."),
+    ("Number of LateIn/EarlyOut this Week",
+     "How many days carried a late arrival or early departure. It deducts nothing "
+     "from Expected Work Days \u2014 the shortfall shows in Difference instead \u2014 so "
+     "this column is the only record of it. Counted per day: one day recorded "
+     "twice is one."),
+    ("Billable Hours / Non-Billable Hours",
+     "Split from each entry's own BILLABLE flag. The DONOT_BILL column is empty on "
+     "every row the portal returns and is deliberately unused."),
     ("The red and amber rows",
-     "Red is an average more than 0.1 below the threshold; amber is the narrow "
-     "band just under it, close enough that chasing it would be noise. Both are a "
-     "prompt to look, not a conclusion: hours entered after this report ran do not "
-     "appear in it, which on a measured week accounted for every apparent shortfall "
-     "but one."),
+     "Red is an average below 6.90. Amber is 6.90 up to but not including 7.00 "
+     "\u2014 close enough that chasing it would be noise. Both are a prompt to look, "
+     "not a conclusion: hours entered after this report ran do not appear in it, "
+     "which on a measured week accounted for every apparent shortfall but one."),
     ("The boxes",
      "Each team is drawn inside its own box, with the team's own totals on the "
-     "shaded band at the top of it. Everything inside a box belongs to that "
-     "team."),
-    ("Billable / Non-bill",
-     "Split from each entry's BILLABLE flag. The DONOT_BILL column is empty on "
-     "every row the portal returns and is deliberately unused."),
+     "shaded band at the top of it. Everything inside a box belongs to that team."),
 )
 
 
@@ -268,6 +280,26 @@ def _paint_summary(painter, report: WeeklyReport, width: int, y: int) -> int:
     return y + height + 22
 
 
+def _header_height(painter, font, widths: list[int]) -> int:
+    """How tall the heading band must be for the longest wrapped name to fit.
+
+    Measured, not guessed. "Number of LateIn/EarlyOut this Week" takes three lines
+    in its column while "Grand Total" takes one, and a band sized for the short ones
+    silently clips the long ones -- which is the whole complaint this is fixing.
+    """
+    from PySide6.QtCore import QRect, Qt
+
+    previous = painter.font()
+    painter.setFont(font)
+    flags = int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap)
+    tallest = 0
+    for (heading, _weight, _align), col_w in zip(MEMBER_COLUMNS, widths):
+        needed = painter.boundingRect(QRect(0, 0, col_w - 10, 10_000), flags, heading)
+        tallest = max(tallest, needed.height())
+    painter.setFont(previous)
+    return tallest + 10
+
+
 def _column_widths(width: int) -> list[int]:
     total_weight = sum(weight for _, weight, _ in MEMBER_COLUMNS)
     return [int(width * weight / total_weight) for _, weight, _ in MEMBER_COLUMNS]
@@ -369,14 +401,34 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
         painter.setPen(QPen(QColor(f"#{brand.BRAND_DEEP[2:]}"), 2))
         painter.drawRect(QRect(0, top, width, bottom - top))
 
+    header_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
+    header_h = _header_height(painter, header_font, widths)
+
     def header_row(top: int) -> int:
+        """The heading band, with each name WRAPPED inside its own column.
+
+        Wrapped rather than elided, which is what `_draw_row` does everywhere else.
+        Eliding is right for a value -- an ellipsis says "there is more here" and the
+        reader can go to the workbook. It is wrong for a heading: "Approved Absent
+        days for the We..." names nothing, and these headings are the workbook's own
+        wording precisely so the two documents can be read side by side.
+        """
         painter.setPen(QColor("#ffffff"))
         painter.setBrush(QColor(f"#{brand.BRAND_DEEP[2:]}"))
-        painter.drawRect(QRect(0, top, width, row_h))
+        painter.drawRect(QRect(0, top, width, header_h))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        _draw_row(painter, [h for h, _, _ in MEMBER_COLUMNS], widths, top, row_h)
-        return top + row_h
+        painter.setFont(header_font)
+        painter.setPen(QColor("#ffffff"))
+        left = 0
+        for (heading, _weight, align), col_w in zip(MEMBER_COLUMNS, widths):
+            flag = (Qt.AlignmentFlag.AlignRight if align == "r"
+                    else Qt.AlignmentFlag.AlignLeft)
+            painter.drawText(
+                QRect(left + 5, top + 3, col_w - 10, header_h - 6),
+                int(flag | Qt.AlignmentFlag.AlignBottom | Qt.TextFlag.TextWordWrap),
+                heading)
+            left += col_w
+        return top + header_h
 
     def department_band(top: int, dept) -> int:
         painter.setPen(QColor("#00000000"))
@@ -400,6 +452,7 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
             _signed(dept.grand_total - expected),
             NA if per_head is None else f"{per_head:.2f}",
             f"{dept.billable_hours:,.2f}", f"{dept.nonbillable_hours:,.2f}",
+            f"{dept.late_count}" if dept.late_count else "",
         ), widths, top, row_h)
         return top + row_h
 
@@ -450,6 +503,9 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
                 _signed(_difference(member, standard_hours)),
                 NA if average is None else f"{average:.2f}",
                 f"{member.billable_hours:,.2f}", f"{member.nonbillable_hours:,.2f}",
+                # Blank at zero, matching the workbook: a column of noughts hides
+                # the handful of rows that actually carry something.
+                f"{member.late_count}" if member.late_count else "",
             ), widths, y, row_h)
             y += row_h
 

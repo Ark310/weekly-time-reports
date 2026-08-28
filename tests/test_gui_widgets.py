@@ -696,6 +696,7 @@ def test_the_member_grid_uses_the_workbooks_own_headings(qapp):
         "Member", "Department", "Grand Total",
         *xl.HEADERS[:7],                      # I through O, in the sheet's order
         "Billable Hours", "Non-Billable Hours",
+        "Number of LateIn/EarlyOut this Week",
     )
     assert xl.HEADERS[7] == "Ave Daily Hour per Team", \
         "P is a department-row figure and has no place in a member grid"

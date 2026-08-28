@@ -36,3 +36,10 @@ Contoso Time Ledger *.pdf
 desktop.ini
 Thumbs.db
 .DS_Store
+
+# Vendored review skill, cloned rather than committed. It is a third-party repo
+# used to audit this app's UI, not part of the product, and embedding another
+# git repo inside this one breaks clones of it.
+#   git clone --depth 1 https://github.com/dickwu/apple-design-skill \
+#       .claude/skills/apple-design-skill
+.claude/skills/apple-design-skill/

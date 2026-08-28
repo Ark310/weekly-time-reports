@@ -68,7 +68,12 @@ def test_banner_and_header_row_match_the_operators_workbook():
     assert ws["V2"].value == "Team Count"
     assert ws["W2"].value == "Billable Hours"
     assert ws["X2"].value == "Non-Billable Hours"
-    assert ws.cell(row=2, column=25).value is None, "the sheet must end at X"
+    # Y is ours, not theirs: their workbook ended at X, and this column was added
+    # afterwards at the operator's request. Appended rather than inserted, so every
+    # letter they already reference stays put.
+    assert ws["Y2"].value == "Number of LateIn/EarlyOut this Week"
+    assert ws["Y1"].value == "PUNCTUALITY"
+    assert ws.cell(row=2, column=26).value is None, "the sheet must end at Y"
 
 
 def test_the_six_date_columns_are_real_dates_mon_to_sat():

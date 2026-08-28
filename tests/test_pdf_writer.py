@@ -157,9 +157,9 @@ def test_the_grid_has_an_expected_hours_column_and_no_department_column():
     from wtr.report.pdf_writer import MEMBER_COLUMNS
 
     headings = [h for h, _, _ in MEMBER_COLUMNS]
-    assert "Expected" in headings
-    assert "Department" not in headings
-    assert headings[0] == "Member"
+    assert "Expected Hours for the Week" in headings
+    assert not any(h == "Department" for h in headings)
+    assert headings[0] == "Row Labels"
 
 
 def test_expected_hours_mirrors_the_workbooks_column_l():
@@ -183,7 +183,7 @@ def test_the_member_column_is_the_widest(tmp_path):
     from wtr.report.pdf_writer import MEMBER_COLUMNS
 
     weights = {h: w for h, w, _ in MEMBER_COLUMNS}
-    assert weights["Member"] == max(weights.values())
+    assert weights["Row Labels"] == max(weights.values())
 
 
 
@@ -229,12 +229,19 @@ print("NOTE_OMITTED=%s" % ("renamed in the portal" not in whole))
 print("NO_APPENDIX_B=%s" % ("Appendix B" not in whole))
 print("EXPECTED_HEADING=%s" % ("Expected" in whole))
 print("NO_DEPARTMENT_HEADING=%s" % ("Department" not in grid))
-print("DIFF_HEADING=%s" % ("Diff" in grid))
+print("DIFF_HEADING=%s" % ("Difference" in grid))
 # Every member row must show a signed difference. oakes logged 13.60 against an
 # expectation of 34.02, so the shortfall is -20.42 and MUST carry its minus sign:
 # an unsigned column cannot be read at all -- 20.42 looks like a surplus.
 print("SIGNED_SHORTFALL=%s" % ("-20.42" in grid))
-print("DIFF_IN_GLOSSARY=%s" % ("Diff - Difference" in whole))
+print("DIFF_IN_GLOSSARY=%s" % ("Difference" in whole))
+# Headings WRAP inside their column, so the extracted text carries them broken
+# across lines ("Approved Absent" / "days for the Week"). Collapse whitespace
+# before looking: the words on the page are what matters, not the line breaks.
+flat = " ".join(grid.split())
+print("FULL_NAMES_IN_GRID=%s" % ("Approved Absent days for the Week" in flat))
+print("LATE_COLUMN=%s" % ("Number of LateIn/EarlyOut this Week" in flat))
+print("NO_ELLIPSIS_IN_HEADINGS=%s" % (chr(8230) not in grid.split("Business")[0]))
 print("BOXES_IN_GLOSSARY=%s" % ("The boxes" in whole))
 print("TWO_TIER_GLOSSARY=%s" % ("The red and amber rows" in whole))
 
@@ -291,6 +298,9 @@ def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
     assert facts["SIGNED_SHORTFALL"] == "True", \
         "the difference lost its sign; an unsigned shortfall reads as a surplus"
     assert facts["DIFF_IN_GLOSSARY"] == "True"
+    assert facts["FULL_NAMES_IN_GRID"] == "True",         "the grid is back to abbreviated headings; they must match the workbook"
+    assert facts["LATE_COLUMN"] == "True",         "the LateIn/EarlyOut column is missing from the grid"
+    assert facts["NO_ELLIPSIS_IN_HEADINGS"] == "True",         "a heading was elided instead of wrapped; it must not be cut off"
     assert facts["BOXES_IN_GLOSSARY"] == "True", \
         "the team boxes are undocumented, so a reader must guess what they mean"
     assert facts["TWO_TIER_GLOSSARY"] == "True", \
@@ -308,9 +318,20 @@ def test_the_pdf_grid_matches_the_workbooks_column_order():
     """
     from wtr.report.pdf_writer import MEMBER_COLUMNS
 
+    from wtr.report import excel_writer as xl
+
+    # Built from the workbook's own header tuple, so the two cannot drift: renaming
+    # a column there fails here until the PDF follows. "Actual Hours put in this
+    # Week" is deliberately absent -- it is the same number as Grand Total, and one
+    # of the two is enough on a page.
     assert [h for h, _, _ in MEMBER_COLUMNS] == [
-        "Member", "Total", "Reg", "Abs", "Rep", "Expected", "Diff", "Avg/day",
-        "Billable", "Non-bill"]
+        "Row Labels", "Grand Total",
+        *xl.HEADERS[:4],            # Total Work days .. Expected Hours
+        xl.HEADERS[5],              # Difference
+        xl.HEADERS[6],              # Average Daily Recorded Hours
+        "Billable Hours", "Non-Billable Hours",
+        "Number of LateIn/EarlyOut this Week"]
+    assert xl.HEADERS[4] == "Actual Hours put in this Week"
 
 
 def test_the_difference_is_actual_minus_expected_so_a_surplus_is_positive():
@@ -344,19 +365,20 @@ def test_expected_hours_prefers_the_engines_own_figure():
     assert _expected_hours(Legacy(), 7.0) == pytest.approx(34.02)
 
 
-def test_the_glossary_explains_every_abbreviated_heading():
+def test_the_glossary_explains_every_column_by_its_own_heading():
     """A reader who does not know the sheet is the whole audience for the appendix.
 
-    Checks coverage rather than wording: every abbreviated column heading has to be
-    findable in the glossary, or the abbreviation is just noise on the page.
+    The headings are no longer abbreviated, so the glossary's job changed: it must
+    explain what each figure MEANS, and it must be findable under the exact words
+    printed above the number. Anything else makes the reader translate twice.
     """
     from wtr.report.pdf_writer import GLOSSARY, MEMBER_COLUMNS
 
-    text = " ".join(term for term, _ in GLOSSARY)
+    terms = " | ".join(term for term, _ in GLOSSARY)
     for heading, _, _ in MEMBER_COLUMNS:
-        if heading in ("Member", "Total"):
-            continue                    # self-explanatory, and deliberately not padded
-        assert heading in text, f"{heading} is abbreviated but never explained"
+        if heading in ("Row Labels", "Grand Total"):
+            continue                    # the row's name and its total explain themselves
+        assert heading in terms, f"{heading!r} is never explained in the appendix"
 
 
 def test_each_team_is_boxed_on_the_page(tmp_path):
