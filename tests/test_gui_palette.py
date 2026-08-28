@@ -231,3 +231,78 @@ def test_the_scrollbars_are_styled_too():
     css = stylesheet()
     assert "QScrollBar::handle" in css
     assert "QScrollBar::add-line" in css, "the stepper arrows need removing"
+
+
+# --- contrast, measured rather than eyeballed -------------------------------
+
+def _luminance(css: str) -> float:
+    """WCAG relative luminance for a #rrggbb string."""
+    value = css.lstrip("#")
+    if len(value) == 3:
+        value = "".join(c * 2 for c in value)
+    channels = []
+    for index in (0, 2, 4):
+        raw = int(value[index:index + 2], 16) / 255
+        channels.append(raw / 12.92 if raw <= 0.03928
+                        else ((raw + 0.055) / 1.055) ** 2.4)
+    red, green, blue = channels
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast(foreground: str, background: str) -> float:
+    a, b = _luminance(foreground), _luminance(background)
+    lighter, darker = max(a, b), min(a, b)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_the_contrast_helper_agrees_with_known_values():
+    """Guard the guard. A ratio function with a bug would pass everything below."""
+    assert contrast("#000000", "#ffffff") == pytest.approx(21.0, abs=0.01)
+    assert contrast("#ffffff", "#ffffff") == pytest.approx(1.0, abs=0.01)
+    # Symmetrical: order of arguments must not matter.
+    assert contrast("#3f4f82", "#ffffff") == pytest.approx(
+        contrast("#ffffff", "#3f4f82"), abs=0.001)
+
+
+def test_every_text_pair_meets_the_contrast_minimum():
+    """Design Guideline - Accessibility: text up to 17pt needs at least 4.5:1.
+
+    Nothing here is larger than 17pt except the masthead title, so 4.5:1 applies
+    throughout. The disabled pair is included deliberately rather than exempted:
+    Save Excel, Save PDF and Email report are all disabled until a report has run,
+    so that IS their normal appearance, and it measured 1.62:1 before this test
+    existed -- the operator could not read what the buttons would do.
+
+    Looped rather than parametrized because every test in this file imports the
+    palette in its own body, which keeps PySide6 out of collection; a parametrize
+    decorator is evaluated at module scope and cannot.
+    """
+    from wtr.gui import palette
+
+    pairs = (
+        ("muted caption on white", palette.MUTED, "#ffffff"),
+        ("heading on white", palette.BRAND_DEEP, "#ffffff"),
+        ("button text on brand", "#ffffff", palette.BRAND_DEEP),
+        ("button text on brand hover", "#ffffff", palette.BRAND),
+        ("disabled button text", palette.DISABLED_FG, palette.DISABLED_BG),
+        ("red flag text on its fill", palette.RED_FLAG_FG, palette.RED_FLAG_BG),
+        ("amber text on its fill", palette.AMBER_FLAG_FG, palette.AMBER_FLAG_BG),
+    )
+    failures = [
+        f"{name}: {contrast(fg, bg):.2f}:1 ({fg} on {bg})"
+        for name, fg, bg in pairs if contrast(fg, bg) < 4.5
+    ]
+    assert not failures, "below the 4.5:1 minimum: " + "; ".join(failures)
+
+
+def test_the_disabled_pair_is_still_visibly_inactive():
+    """Legible is not the only requirement -- it must still read as disabled.
+
+    Raising the contrast until the disabled state looks enabled would trade one
+    usability problem for a worse one: a button that looks clickable and is not.
+    """
+    from wtr.gui import palette
+
+    assert contrast(palette.DISABLED_FG, palette.DISABLED_BG) < \
+        contrast("#ffffff", palette.BRAND_DEEP), \
+        "the disabled state should not have more contrast than the enabled one"

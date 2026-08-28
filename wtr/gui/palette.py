@@ -55,12 +55,47 @@ BRAND_DEEP = css_hex(brand.BRAND_DEEP)
 # which are free to change without notice), so a below-threshold average
 # flagged in the preview panel (Task 8) reads as the same red the workbook
 # renders it in.
+# An inactive control still has to be readable. Measured before this existed:
+# #eeeeee on #b7bcd6 is 1.62:1, far under the 4.5:1 minimum for text at this size,
+# and it was the NORMAL appearance of Save Excel, Save PDF and Email report --
+# all three are disabled until a report has run, so the operator could not read
+# what the buttons would do. This pair is 4.90:1: visibly inactive, still legible.
+#
+# Named rather than written into the stylesheet as literals, so a contrast check
+# can read the same values the app paints instead of carrying its own copy.
+DISABLED_BG = "#dfe3ee"
+DISABLED_FG = "#5a6070"
+
 RED_FLAG_BG = css_hex(brand.RED_BG)
 RED_FLAG_FG = css_hex(brand.RED_FG)
 # The near-miss tier: an average below the threshold but within 0.1 of it. Same
 # pair-not-a-colour reasoning as the red above.
 AMBER_FLAG_BG = css_hex(brand.AMBER_BG)
 AMBER_FLAG_FG = css_hex(brand.AMBER_FG)
+
+
+# --- type scale -------------------------------------------------------------
+#
+# Five steps, each a clear jump rather than a 1px nudge, so hierarchy reads from
+# size before weight. The reference's desktop guidance is 13pt default with 10pt
+# as the floor; at 96 DPI that is roughly 17px and 13px, which is where BODY and
+# CAPTION sit. Nothing below CAPTION, and no weight under 500 at these sizes --
+# light weights at small sizes are what the accessibility reference warns off.
+TITLE_PX = 21          # the app name, once, in the masthead
+HEADING_PX = 16        # a pane's own title
+BODY_PX = 14           # tables, buttons, form labels
+CAPTION_PX = 12        # supporting lines under a heading
+MICRO_PX = 11          # the version stamp and other incidentals
+
+# --- spacing ----------------------------------------------------------------
+#
+# One 4px base unit. Padding was previously set per-widget at 4, 6, 8, 10, 12 and
+# 14, so nothing lined up with anything and the eye had no rhythm to follow.
+UNIT = 4
+TIGHT = UNIT           # 4  - inside a control
+SNUG = UNIT * 2        # 8  - between related controls
+ROOMY = UNIT * 3       # 12 - between groups
+LOOSE = UNIT * 4       # 16 - between sections
 
 
 def stylesheet() -> str:
@@ -97,13 +132,25 @@ def stylesheet() -> str:
         font-weight: bold;
         background-color: transparent;
     }}
+    QWidget {{
+        font-size: {BODY_PX}px;
+    }}
+
+    /* A caption beside a control, not a value. Muted and one step down, so the
+       eye separates "what this is" from "what it says" without reading either. */
+    #fieldLabel {{
+        color: {MUTED};
+        font-size: {CAPTION_PX}px;
+        font-weight: 500;
+    }}
+
     #headerTitle {{
-        font-size: 16px;
+        font-size: {HEADING_PX}px;
         letter-spacing: 0.5px;
     }}
     #headerSubtitle {{
         color: #5a6070;
-        font-size: 11px;
+        font-size: {CAPTION_PX}px;
         font-weight: normal;
     }}
     /* The logo PNG is 81% transparent; any fill here becomes the white box. */
@@ -117,20 +164,40 @@ def stylesheet() -> str:
         color: #ffffff;
         border: none;
         border-radius: 4px;
-        padding: 6px 14px;
+        padding: {SNUG}px {ROOMY}px;
     }}
     QPushButton:hover {{
         background-color: {BRAND};
     }}
+
+    /* The People tab's checkboxes are the control the operator clicks most, and
+       they measured 24px against a 28px desktop recommendation. Guideline -
+       Accessibility: "Offer sufficiently sized controls", desktop 28x28pt. */
+    QTreeWidget::indicator, QTableWidget::indicator {{
+        width: 18px;
+        height: 18px;
+    }}
+    QTreeWidget::item {{
+        min-height: 28px;
+    }}
     QPushButton:disabled {{
-        background-color: #b7bcd6;
-        color: #eeeeee;
+        /* Measured at 1.62:1 before this -- #eeeeee on #b7bcd6, well under the
+           4.5:1 minimum for text at this size. It mattered more than a disabled
+           state usually does: Save Excel, Save PDF and Email report are disabled
+           until a report has run, so this was their normal appearance and the
+           operator could not read what the buttons would do. Now 4.90:1, still
+           visibly inactive but legible.
+
+           Guideline - Accessibility: text up to 17pt needs a contrast ratio of at
+           least 4.5:1 at any weight. */
+        background-color: {DISABLED_BG};
+        color: {DISABLED_FG};
     }}
 
     QHeaderView::section {{
         background-color: {BRAND_DEEP};
         color: #ffffff;
-        padding: 4px;
+        padding: {TIGHT}px {SNUG}px;
         border: none;
     }}
 
@@ -169,7 +236,7 @@ def stylesheet() -> str:
         background-color: transparent;
         color: {MUTED};
         font-weight: bold;
-        padding: 8px 18px;
+        padding: {SNUG}px {LOOSE}px;
         margin-right: 2px;
         border: none;
         /* A transparent underline of the same width as the selected one, so
@@ -191,7 +258,7 @@ def stylesheet() -> str:
         background-color: #ffffff;
         border: 1px solid {BORDER};
         border-radius: 4px;
-        padding: 5px 8px;
+        padding: {TIGHT}px {SNUG}px;
         selection-background-color: {BRAND};
         selection-color: #ffffff;
     }}
@@ -216,7 +283,7 @@ def stylesheet() -> str:
         gridline-color: {BORDER};
     }}
     QTreeView::item, QTableView::item {{
-        padding: 3px;
+        padding: {TIGHT}px;
     }}
     QTreeView::item:selected, QTableView::item:selected {{
         background-color: {SURFACE};
@@ -246,7 +313,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 4px;
         margin-top: 10px;
-        padding: 10px 8px 8px 8px;
+        padding: {ROOMY}px {SNUG}px {SNUG}px {SNUG}px;
         font-weight: bold;
     }}
     QGroupBox::title {{

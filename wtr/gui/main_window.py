@@ -57,6 +57,9 @@ LOGO_HEIGHT = 34            # the supplied logo is 298x70; scale by height
 _CLOSE_SIDE = QTabBar.ButtonPosition.RightSide
 
 
+PERMANENT_TABS: tuple[str, ...] = ("Home", "Rules", "Email")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None, *, fetcher=None,
                  ticket_fetcher=None) -> None:
@@ -187,10 +190,14 @@ class MainWindow(QMainWindow):
         # Pop a table into its own full-window tab. The results pane shares width
         # with the config panes, so a wide table is cramped there however much it
         # is resized -- this gives the whole window over to one table.
-        self.popout_members = QPushButton("Open Members in a tab")
-        self.popout_departments = QPushButton("Open Departments in a tab")
-        self.popout_deviations = QPushButton("Open Deviations in a tab")
-        self.popout_billable = QPushButton("Open Billable review in a tab")
+        # Just the table's name. "Open Members in a tab" was elided to
+        # "en Members in a" at any realistic window width -- a button that cannot
+        # show its own label tells you nothing, and the row already says
+        # "Focus a table:" immediately to their left.
+        self.popout_members = QPushButton("Members")
+        self.popout_departments = QPushButton("Departments")
+        self.popout_deviations = QPushButton("Deviations")
+        self.popout_billable = QPushButton("Billable review")
         self.popout_members.clicked.connect(lambda: self.open_table_tab("members"))
         self.popout_departments.clicked.connect(
             lambda: self.open_table_tab("departments"))
@@ -201,9 +208,15 @@ class MainWindow(QMainWindow):
         for button in (self.popout_members, self.popout_departments,
                        self.popout_deviations, self.popout_billable):
             button.setEnabled(False)
+            # Never shrink below the label. Qt will happily elide a button's text
+            # to fit a cramped layout, which is how the previous labels vanished.
+            button.setMinimumWidth(button.sizeHint().width())
 
         popouts = QHBoxLayout()
-        popouts.addWidget(QLabel("Focus a table:"))
+        popouts.setSpacing(8)
+        focus_label = QLabel("Focus a table:")
+        focus_label.setObjectName("fieldLabel")
+        popouts.addWidget(focus_label)
         popouts.addWidget(self.popout_members)
         popouts.addWidget(self.popout_departments)
         popouts.addWidget(self.popout_deviations)
@@ -224,7 +237,11 @@ class MainWindow(QMainWindow):
         self.email_panel.settings_changed.connect(self._on_email_settings_changed)
         self.email_panel.send_requested.connect(self.email_report)
 
-        self.tabs.addTab(self.rules_panel, "Rules")
+        # Rules is NOT in this pane. It is reference material -- three tables
+        # and their explanations -- and this column is about 590px wide, so
+        # everything below the first two spin boxes sat under the fold. It is a
+        # top-level tab instead, where it gets the whole window. People and
+        # Roster stay here because they are what you touch to set up a run.
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -287,14 +304,21 @@ class MainWindow(QMainWindow):
         # Top level: Home holds everything, Email is its own tab so it cannot be
         # clipped off the end of a narrow tab bar the way it was, and popped-out
         # tables are appended here as closable tabs.
+        # The tabs that are always there. Popped-out tables are appended after
+        # them and are closable; these are not. Named rather than counted so a
+        # fourth permanent tab does not silently break every 'is a table open'
+        # check that happened to hardcode the number 2.
         self.top_tabs = QTabWidget()
         self.top_tabs.setDocumentMode(True)
         self.top_tabs.setTabsClosable(True)
         self.top_tabs.tabCloseRequested.connect(self._on_top_tab_close)
-        self.top_tabs.addTab(home, "Home")
-        self.top_tabs.addTab(self.email_panel, "Email")
-        for index in (0, 1):
-            # Home and Email are permanent; only popped-out tables get a close box.
+        for title, pane in zip(PERMANENT_TABS,
+                               (home, self.rules_panel, self.email_panel)):
+            self.top_tabs.addTab(pane, title)
+        for index in range(len(PERMANENT_TABS)):
+            # Only popped-out tables get a close box. Driven off PERMANENT_TABS
+            # rather than a literal (0, 1), which is what left a stray close cross
+            # on Email the moment Rules was added in front of it.
             self.top_tabs.tabBar().setTabButton(index, _CLOSE_SIDE, None)
 
         central = QWidget()

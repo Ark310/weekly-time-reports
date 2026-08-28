@@ -19,6 +19,7 @@ from wtr.core.model import RosterEntry, Settings
 from wtr.gui.roster_editor import COL, RosterEditor
 from wtr.gui.selection_tree import SelectionTree
 from wtr.gui import palette
+from wtr.gui.main_window import PERMANENT_TABS
 from wtr.gui.state import AppState
 
 
@@ -1031,10 +1032,12 @@ def test_the_email_tab_is_a_top_level_tab_and_actually_visible(qapp, monkeypatch
     qapp.processEvents()
 
     top = [win.top_tabs.tabText(i) for i in range(win.top_tabs.count())]
-    assert top[:2] == ["Home", "Email"]
+    # Rules sits between them: it is reference material that needs the full window
+    # width, not a third column in the 590px setup pane where it was unreadable.
+    assert top[:3] == ["Home", "Rules", "Email"]
 
     bar = win.top_tabs.tabBar()
-    email_rect = bar.tabRect(1)
+    email_rect = bar.tabRect(2)
     assert email_rect.right() <= bar.width(),         f"the Email tab is clipped: right={email_rect.right()} bar={bar.width()}"
 
     assert not win.save_pdf_action.isEnabled()
@@ -1112,7 +1115,7 @@ def test_a_popped_out_table_can_be_closed_and_reopened(qapp, monkeypatch, tmp_pa
     index = win.open_table_tab("deviations")
     win._on_top_tab_close(index)
     qapp.processEvents()
-    assert win.top_tabs.count() == 2                # Home + Email
+    assert win.top_tabs.count() == len(PERMANENT_TABS)
 
     reopened = win.open_table_tab("deviations")
     assert reopened is not None
@@ -1122,7 +1125,7 @@ def test_no_table_tab_opens_before_a_report_exists(qapp, monkeypatch, tmp_path):
     """An empty popped-out table would look like a broken feature."""
     win = _window(monkeypatch, tmp_path)
     assert win.open_table_tab("members") is None
-    assert win.top_tabs.count() == 2
+    assert win.top_tabs.count() == len(PERMANENT_TABS)
 
 
 def test_the_deviations_tab_shows_every_deviation(qapp, monkeypatch, tmp_path):
@@ -1314,7 +1317,7 @@ def test_the_close_button_closes_its_own_tab_after_an_earlier_one_is_removed(qap
     qapp.processEvents()
 
     assert win.top_tabs.indexOf(departments) == -1, "it closed the wrong tab"
-    assert win.top_tabs.count() == 2                 # Home + Email
+    assert win.top_tabs.count() == len(PERMANENT_TABS)
 
 
 # --- the Check button ------------------------------------------------------
@@ -2089,3 +2092,20 @@ def test_changing_a_rule_still_writes_through_to_state(qapp):
     panel = _rules_panel(qapp)
     panel.spins["standard_hours"].setValue(8.0)
     assert panel._state.settings.standard_hours == 8.0
+
+
+def test_no_permanent_tab_carries_a_close_cross(qapp, monkeypatch, tmp_path):
+    """Only popped-out tables may be closed.
+
+    A literal `(0, 1)` stripped the close boxes, so adding Rules in front of Email
+    left a stray cross on Email that would have closed a tab the user cannot get
+    back. Driven off PERMANENT_TABS now, and asserted for every one of them.
+    """
+    from wtr.gui.main_window import PERMANENT_TABS, _CLOSE_SIDE
+
+    win = _window(monkeypatch, tmp_path)
+    bar = win.top_tabs.tabBar()
+
+    assert [win.top_tabs.tabText(i) for i in range(len(PERMANENT_TABS))]         == list(PERMANENT_TABS)
+    for index, title in enumerate(PERMANENT_TABS):
+        assert bar.tabButton(index, _CLOSE_SIDE) is None,             f"the {title} tab can be closed and should not be"
