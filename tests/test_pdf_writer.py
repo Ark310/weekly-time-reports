@@ -242,6 +242,36 @@ flat = " ".join(grid.split())
 print("FULL_NAMES_IN_GRID=%s" % ("Approved Absent days for the Week" in flat))
 print("LATE_COLUMN=%s" % ("Number of LateIn/EarlyOut this Week" in flat))
 print("NO_ELLIPSIS_IN_HEADINGS=%s" % (chr(8230) not in grid.split("Business")[0]))
+# Column one has to hold the widest DEPARTMENT band label, which is the name plus
+# its team count in bold -- longer than any member name. Measured on the real paint
+# device: screen metrics say 162px for "Database Administration  (1)" while the PDF
+# device says 257px, because a PDF is 150 DPI and renders the same point size far
+# larger. At the original 2.6 weight it elided by two pixels.
+import tempfile as _tempfile
+from PySide6.QtCore import QMarginsF as _QMarginsF
+from PySide6.QtGui import (QPageLayout as _QPageLayout, QPageSize as _QPageSize,
+                           QPainter as _QPainter, QPdfWriter as _QPdfWriter,
+                           QFont as _QFont)
+from wtr.report.pdf_writer import (RESOLUTION as _RES, MARGIN_MM as _MARGIN,
+                                   _column_widths as _cw)
+
+_probe = _QPdfWriter(_tempfile.mktemp(suffix=".pdf"))
+_probe.setResolution(_RES)
+_probe.setPageSize(_QPageSize(_QPageSize.PageSizeId.A4))
+_probe.setPageOrientation(_QPageLayout.Orientation.Landscape)
+_probe.setPageMargins(_QMarginsF(_MARGIN, _MARGIN, _MARGIN, _MARGIN),
+                      _QPageLayout.Unit.Millimeter)
+_usable = _cw(_probe.pageLayout().paintRectPixels(_RES).width())[0] - 12
+_painter = _QPainter(_probe)
+_painter.setFont(_QFont("Segoe UI", 9, _QFont.Weight.Bold))
+# %-formatting, not an f-string: this whole probe is a .format() template,
+# and a brace in here is read as a substitution field.
+_labels = ["%s  (%d)" % (d.name, d.team_count) for d in flagged.departments]
+_labels.append("Database Administration  (17)")   # the longest real one, at 2 digits
+_worst = max(_painter.fontMetrics().horizontalAdvance(t) for t in _labels)
+_painter.end()
+print("WIDEST_LABEL_FITS=%s" % (_worst <= _usable))
+print("LABEL_HEADROOM=%d" % (_usable - _worst))
 print("BOXES_IN_GLOSSARY=%s" % ("The boxes" in whole))
 print("TWO_TIER_GLOSSARY=%s" % ("The red and amber rows" in whole))
 
@@ -300,7 +330,12 @@ def test_the_grid_and_appendix_read_correctly_on_the_real_platform(tmp_path):
     assert facts["DIFF_IN_GLOSSARY"] == "True"
     assert facts["FULL_NAMES_IN_GRID"] == "True",         "the grid is back to abbreviated headings; they must match the workbook"
     assert facts["LATE_COLUMN"] == "True",         "the LateIn/EarlyOut column is missing from the grid"
-    assert facts["NO_ELLIPSIS_IN_HEADINGS"] == "True",         "a heading was elided instead of wrapped; it must not be cut off"
+    assert facts["NO_ELLIPSIS_IN_HEADINGS"] == "True", \
+        "a heading was elided instead of wrapped; it must not be cut off"
+    assert facts["WIDEST_LABEL_FITS"] == "True", (
+        "the widest department band label does not fit column one and will be "
+        f"elided; headroom {facts['LABEL_HEADROOM']}px. Widen the Row Labels "
+        "weight in MEMBER_COLUMNS.")
     assert facts["BOXES_IN_GLOSSARY"] == "True", \
         "the team boxes are undocumented, so a reader must guess what they mean"
     assert facts["TWO_TIER_GLOSSARY"] == "True", \

@@ -54,7 +54,12 @@ PAGE_ORIENTATION_LANDSCAPE = True
 #
 # Order follows the workbook: H, I, J, K, L, N, O, W, X, then the new Y.
 MEMBER_COLUMNS: tuple[tuple[str, float, str], ...] = (
-    ("Row Labels", 2.6, "l"),
+    # 2.9, not 2.6. Measured on the real paint device: "Database Administration
+    # (1)" needs 257px at 9pt bold and 2.6 gave it 255px usable, so the longest
+    # department name elided by two pixels. Measuring with SCREEN font metrics
+    # says 162px and looks fine -- a PDF device is 150 DPI and renders the same
+    # point size far larger, so the check has to run inside the painter.
+    ("Row Labels", 2.9, "l"),
     ("Grand Total", 1.05, "r"),
     ("Total Work days this week", 1.35, "r"),
     ("Approved Absent days for the Week", 1.6, "r"),
