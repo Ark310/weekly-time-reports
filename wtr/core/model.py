@@ -12,7 +12,12 @@ class Settings:
     regular_days_baseline: float = 4.86
     standard_hours: float = 7.0
     half_day_weight: float = 0.5
-    red_threshold: float = 7.0
+    # The RED/amber edge, not the clean bar. Below this is a red flag; from here up
+    # to standard_hours is amber; standard_hours and above is clean. Defaulting it
+    # to 7.0 -- the same as standard_hours -- would collapse the amber band to
+    # nothing, which is what happened before these two were recognised as the two
+    # edges they are. The operator's own configuration is 6.90 / 7.00.
+    red_threshold: float = 6.9
     holiday_locations: frozenset[str] = frozenset({"Offshore", "Karachi"})
 
 

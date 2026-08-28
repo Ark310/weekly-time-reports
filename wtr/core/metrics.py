@@ -147,12 +147,18 @@ def occurrence_and_average(
 ) -> tuple[int, float | None]:
     """Columns R and S.
 
-    R counts how many of {M, O, P, Q} are numeric and strictly below the threshold.
-    N/A weeks are not counted either way. S is the mean of the numeric values, and is
-    populated ONLY when R > 0.
+    Counts how many of the four weekly averages are numeric and strictly below a
+    STANDARD DAY -- `standard_hours`, not `red_threshold`. "Non compliant" means the
+    week did not reach a full day's average; `red_threshold` is the lower, redder
+    edge that separates a real shortfall from a near miss within that. Keying this
+    off the red edge would stop counting the amber weeks, which are exactly the ones
+    a four-week pattern is meant to surface.
+
+    N/A weeks are not counted either way. The average is the mean of the numeric
+    values, and is populated ONLY when the count is above zero.
     """
     values = [v for v in (current, *history) if v is not None]
-    occurrence = sum(1 for v in values if v < settings.red_threshold)
+    occurrence = sum(1 for v in values if v < settings.standard_hours)
     average = (sum(values) / len(values)) if (occurrence > 0 and values) else None
     return occurrence, average
 

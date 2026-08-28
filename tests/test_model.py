@@ -8,7 +8,10 @@ def test_settings_defaults_match_the_spec():
     assert s.regular_days_baseline == 4.86
     assert s.standard_hours == 7.0
     assert s.half_day_weight == 0.5
-    assert s.red_threshold == 7.0
+    # The RED edge, below the standard day, so the amber band between them is
+    # not empty. Setting both to 7.0 collapses amber to nothing.
+    assert s.red_threshold == 6.9
+    assert s.red_threshold < s.standard_hours
     assert s.holiday_locations == frozenset({"Offshore", "Karachi"})
 
 

@@ -384,7 +384,8 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
     settings = report.settings_used
     threshold = settings.red_threshold if settings is not None else 7.0
     standard_hours = settings.standard_hours if settings is not None else 7.0
-    near_miss = threshold - brand.NEAR_MISS_BAND
+    red_below = threshold
+    clean_from = standard_hours
 
     def box(top: int, bottom: int) -> None:
         """Outline one team's block, matching the workbook's department border.
@@ -478,8 +479,8 @@ def _paint_members(painter, writer, report: WeeklyReport, width: int, y: int) ->
                 painter.setFont(QFont("Segoe UI", 9))
 
             average = member.average
-            short = average is not None and average < near_miss
-            close = average is not None and near_miss <= average < threshold
+            short = average is not None and average < red_below
+            close = average is not None and red_below <= average < clean_from
             if short or close:
                 # The workbook's two tiers, in the same colours: red for a real
                 # shortfall, amber for the narrow band just below the threshold.

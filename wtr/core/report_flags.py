@@ -41,17 +41,13 @@ KIND_NAMES = {
     PRIOR_WEEK_BELOW: "A prior week below the threshold",
 }
 
-# How far below the threshold still counts as "nearly there" rather than short.
-# With the default threshold of 7.0 this is the 6.90-6.99 band the operator asked to
-# see in amber: close enough that chasing it would be noise, far enough that it
-# should not read as clean either.
+# The two tier edges come from the two settings that already exist:
+#   red_threshold   the red/amber boundary -- below it is a real shortfall
+#   standard_hours  the amber/clean boundary -- the standard working day
 #
-# Defined HERE, in core, because it is a rule about the data and not a colour --
-# and re-exported by wtr.report.brand for the renderers. It was briefly declared in
-# both, which is precisely the drift this module's docstring warns about: the sheet
-# would have coloured a cell the Flags sheet then denied.
-NEAR_MISS_BAND = 0.1
-
+# There is deliberately no third constant. An earlier version derived the red edge
+# as `red_threshold - 0.1`, which meant the operator's own 6.90 setting produced a
+# red edge of 6.80 -- a number that appears in no setting and that nobody chose.
 # The escalation bands on the non-compliance count, matching the workbook's
 # amber_rule(1) / strong_red_rule(2) on column T.
 AMBER_WEEKS = 1
@@ -82,8 +78,8 @@ def _fmt(value: float) -> str:
 def flags_for_member(member: MemberRow, settings: Settings,
                      prior_labels: Sequence[str] = ()) -> list[ReportFlag]:
     """Every highlight on one member's row, strongest first."""
-    threshold = settings.red_threshold
-    near_miss = threshold - NEAR_MISS_BAND
+    red_below = settings.red_threshold
+    clean_from = settings.standard_hours
     found: list[ReportFlag] = []
 
     def add(kind: str, column: str, value: float, detail: str, severity: str) -> None:
@@ -92,23 +88,24 @@ def flags_for_member(member: MemberRow, settings: Settings,
 
     if member.occurrence > RED_WEEKS:
         add(REPEAT_NON_COMPLIANCE, "T", float(member.occurrence),
-            f"below {_fmt(threshold)} in {member.occurrence} of the past 4 weeks",
+            f"below {_fmt(clean_from)} in {member.occurrence} of the past 4 weeks",
             "red")
     elif member.occurrence > AMBER_WEEKS:
         add(REPEAT_NON_COMPLIANCE, "T", float(member.occurrence),
-            f"below {_fmt(threshold)} in {member.occurrence} of the past 4 weeks",
+            f"below {_fmt(clean_from)} in {member.occurrence} of the past 4 weeks",
             "amber")
 
     average = member.average
     if average is not None:
-        if average < near_miss:
+        if average < red_below:
             add(AVERAGE_BELOW, "O", average,
-                f"{_fmt(average)} h/day against a threshold of {_fmt(threshold)}, "
-                f"over {_fmt(member.days_reported)} expected work day(s)", "red")
-        elif average < threshold:
+                f"{_fmt(average)} h/day, below the {_fmt(red_below)} red-flag "
+                f"threshold, over {_fmt(member.days_reported)} expected work day(s)",
+                "red")
+        elif average < clean_from:
             add(AVERAGE_NEAR_MISS, "O", average,
-                f"{_fmt(average)} h/day, within {_fmt(NEAR_MISS_BAND)} of the "
-                f"{_fmt(threshold)} threshold", "amber")
+                f"{_fmt(average)} h/day - at or above the {_fmt(red_below)} red-flag "
+                f"threshold but short of the {_fmt(clean_from)} standard day", "amber")
 
     if member.difference < 0:
         add(DIFFERENCE_SHORT, "N", member.difference,
@@ -116,7 +113,7 @@ def flags_for_member(member: MemberRow, settings: Settings,
             f"h expected, {_fmt(-member.difference)} h short", "red")
 
     for index, value in enumerate(member.history[:3]):
-        if value is None or value >= threshold:
+        if value is None or value >= clean_from:
             continue
         label = prior_labels[index] if index < len(prior_labels) else f"week -{index + 1}"
         # Red, because the grid paints Q:S red -- red_rule(threshold), the same

@@ -210,26 +210,29 @@ class PreviewPane(QWidget):
             + (f" in {scope}" if scope else
                f", {len(report.departments)} department(s)"))
 
-        self._fill_members(members, threshold)
+        standard_hours = (report.settings_used.standard_hours
+                          if report.settings_used is not None else 7.0)
+        self._fill_members(members, threshold, standard_hours)
         self._fill_summary(members, report)
         self._fill_deviations(report)
 
     # ----------------------------------------------------------------- filling
 
-    def _fill_members(self, members, threshold: float) -> None:
-        from wtr.report import brand
+    def _fill_members(self, members, threshold: float,
+                      standard_hours: float = 7.0) -> None:
 
-        near_miss = threshold - brand.NEAR_MISS_BAND
+        red_below = threshold
+        clean_from = standard_hours
         difference_column = member_column_index("Difference")
         self.members.setRowCount(len(members))
         for row, member in enumerate(members):
             average = member.average
-            # The workbook's two tiers, and the same boundaries: red is more than
-            # NEAR_MISS_BAND below the threshold, amber is the narrow band just
-            # under it. One tier here and two in the sheet would mean the operator
-            # sees a different set of names on screen than in the file they send on.
-            short = average is not None and average < near_miss
-            close = average is not None and near_miss <= average < threshold
+            # The workbook's two tiers, and the same two edges: below the
+            # red-flag threshold is red, between it and the standard day is amber.
+            # One tier here and two in the sheet would mean the operator sees a
+            # different set of names on screen than in the file they send on.
+            short = average is not None and average < red_below
+            close = average is not None and red_below <= average < clean_from
             values = (
                 member.username, member.department,
                 f"{member.grand_total:,.2f}", f"{member.regular_days:.2f}",
@@ -330,7 +333,7 @@ class PreviewPane(QWidget):
         return self._tint_of(row, "Average Daily") == palette.RED_FLAG_BG
 
     def is_near_miss(self, row: int) -> bool:
-        """Amber on the average: below the threshold but within NEAR_MISS_BAND."""
+        """Amber: at or above the red-flag threshold, but short of a standard day."""
         return self._tint_of(row, "Average Daily") == palette.AMBER_FLAG_BG
 
     def difference_is_flagged(self, row: int) -> bool:

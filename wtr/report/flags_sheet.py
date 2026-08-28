@@ -23,7 +23,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from wtr.core.model import WeeklyReport
 from wtr.core.report_flags import (
     AMBER_WEEKS, AVERAGE_BELOW, AVERAGE_NEAR_MISS, DIFFERENCE_SHORT,
-    NEAR_MISS_BAND, PRIOR_WEEK_BELOW, RED_WEEKS, REPEAT_NON_COMPLIANCE,
+    PRIOR_WEEK_BELOW, RED_WEEKS, REPEAT_NON_COMPLIANCE,
     KIND_NAMES, ReportFlag, flagged_members, flags_for_report, summarise,
 )
 from wtr.report import brand
@@ -43,21 +43,20 @@ INTRO = (
 )
 
 
-def _legend_rows(threshold: float) -> list[tuple[str, str, str, str]]:
+def _legend_rows(red_below: float, clean_from: float
+                 ) -> list[tuple[str, str, str, str]]:
     """(colour, where, condition, meaning) for each rule the sheet applies.
 
     Built from the same constants the rules themselves use, so a threshold change
     moves the legend with it. A legend quoting a stale 7.00 while the sheet flagged
     at 6.50 would be worse than no legend.
     """
-    near_miss = threshold - NEAR_MISS_BAND
     return [
         ("Red", "Column O - Average Daily Recorded Hours",
-         f"below {near_miss:,.2f}",
-         KIND_NAMES[AVERAGE_BELOW] + " by more than "
-         f"{NEAR_MISS_BAND:,.2f} h/day."),
+         f"below {red_below:,.2f}",
+         KIND_NAMES[AVERAGE_BELOW] + " - below the configured red-flag threshold."),
         ("Amber", "Column O - Average Daily Recorded Hours",
-         f"{near_miss:,.2f} up to {threshold:,.2f}",
+         f"{red_below:,.2f} up to {clean_from:,.2f}",
          KIND_NAMES[AVERAGE_NEAR_MISS] + " - close enough that chasing it would "
          "be noise, far enough that it should not read as clean."),
         ("Red", "Column N - Difference", "below 0.00",
@@ -69,7 +68,7 @@ def _legend_rows(threshold: float) -> list[tuple[str, str, str, str]]:
         ("Amber", "Column T - Non-compliant weeks", f"more than {AMBER_WEEKS}",
          "Two of the past four weeks below the threshold."),
         ("Red", "Columns Q, R, S - the three prior weeks",
-         f"below {threshold:,.2f}",
+         f"below {clean_from:,.2f}",
          KIND_NAMES[PRIOR_WEEK_BELOW] + ". Shown for context beside this week, "
          "not counted again."),
         ("Amber", "The six day columns, B to G", "a leave marker on that date",
@@ -110,7 +109,8 @@ def write_flags_sheet(workbook: Workbook, report: WeeklyReport) -> Worksheet:
         ws.column_dimensions[get_column_letter(index)].width = width
 
     settings = report.settings_used
-    threshold = settings.red_threshold if settings is not None else 7.0
+    red_below = settings.red_threshold if settings is not None else 7.0
+    clean_from = settings.standard_hours if settings is not None else 7.0
     flags = flags_for_report(report)
 
     ws.cell(row=1, column=1, value="FLAGS ON THIS REPORT").font = brand.BOLD
@@ -124,8 +124,8 @@ def write_flags_sheet(workbook: Workbook, report: WeeklyReport) -> Worksheet:
         # A sheet that disappears on a clean week is indistinguishable from a
         # feature that broke, so it is always written and says so in words.
         ws.cell(row=row, column=1,
-                value=f"Nothing. No member tripped any rule at a threshold of "
-                      f"{threshold:,.2f} h/day.")
+                value=f"Nothing. No member tripped any rule: red below "
+                      f"{red_below:,.2f}, amber under {clean_from:,.2f} h/day.")
         row += 2
     else:
         people = flagged_members(flags)
@@ -148,7 +148,7 @@ def write_flags_sheet(workbook: Workbook, report: WeeklyReport) -> Worksheet:
     # --- the legend
     row = _title(ws, row, "What each colour means")
     row = _header(ws, row, ("Colour", "Where", "Condition", "Meaning"))
-    for colour, where, condition, meaning in _legend_rows(threshold):
+    for colour, where, condition, meaning in _legend_rows(red_below, clean_from):
         _severity_style(ws.cell(row=row, column=1, value=colour),
                         "red" if colour == "Red" else "amber")
         ws.cell(row=row, column=2, value=where)

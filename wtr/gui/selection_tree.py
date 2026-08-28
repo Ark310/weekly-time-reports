@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 if TYPE_CHECKING:                       # pragma: no cover - typing only
@@ -51,6 +52,14 @@ class SelectionTree(QWidget):
         self.tree = QTreeWidget()
         self.tree.setColumnCount(2)
         self.tree.setHeaderLabels(["Department / member", "Selected"])
+        # Column 0 takes every remaining pixel and column 1 only what its text
+        # needs. Without this Qt splits the width evenly, which left column 0 at
+        # checkbox width and the member NAMES invisible -- the tree's entire
+        # purpose -- while "4 of 8" sat in a half-empty column beside it.
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(False)
         self.tree.itemChanged.connect(self._on_item_changed)
         from wtr.gui.gridcopy import enable_copy
         enable_copy(self.tree)

@@ -83,7 +83,7 @@ def test_each_flag_names_the_person_the_column_and_the_reason():
     body = text_of(ws)
     assert "short" in body
     assert "Average below the threshold" in body
-    assert "5.00 h/day against a threshold of 7.00" in body
+    assert "5.00 h/day, below the 6.90 red-flag threshold" in body
 
 
 def test_the_sheet_lists_exactly_the_flags_the_engine_found():
@@ -123,13 +123,19 @@ def test_the_legend_covers_every_rule_the_grid_applies():
     assert "leave marker" in body, "the day-column highlight is unexplained"
 
 
-def test_the_legend_quotes_the_live_threshold_not_a_fixed_one():
-    """A legend saying 7.00 while the sheet flagged at 6.50 is worse than none."""
+def test_the_legend_quotes_the_live_thresholds_not_fixed_ones():
+    """A legend saying 6.90 while the sheet flagged at 6.50 is worse than none.
+
+    Both edges are settings, so both must appear as configured -- and the red edge
+    is the setting ITSELF, not the setting minus a constant. An earlier version
+    derived it, so an operator who set 6.50 got a legend quoting 6.40.
+    """
     strict = WeeklyReport(WINDOW, [DeptRow("SQA", {}, 0.0, [member("m", 5.0)])],
-                          Settings(red_threshold=6.5))
+                          Settings(red_threshold=6.5, standard_hours=7.25))
     body = text_of(sheet_for(strict))
-    assert "6.40" in body, "the red tier moves with the threshold"
-    assert "6.50" in body
+    assert "6.50" in body, "the red edge must be the setting itself"
+    assert "7.25" in body, "the amber edge must be the standard day"
+    assert "6.40" not in body, "the red edge is no longer derived"
 
 
 def test_the_leave_marker_row_says_it_is_not_a_flag():

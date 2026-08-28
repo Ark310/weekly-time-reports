@@ -8,7 +8,6 @@ from __future__ import annotations
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from wtr.core.report_flags import NEAR_MISS_BAND as _NEAR_MISS_BAND
 
 BRAND = "FF51639E"
 BRAND_DEEP = "FF3F4F82"
@@ -87,10 +86,8 @@ _STRONG_FONT = Font(color="FF7F0000", bold=True)
 _YELLOW_FILL = AMBER_FILL
 _YELLOW_FONT = AMBER_FONT
 
-# Re-exported, not redefined: the band is a rule about the data, so wtr.core owns
-# it and every renderer reads the same number. Declaring it in both places would
-# let the sheet colour a cell that the Flags sheet says is not flagged.
-NEAR_MISS_BAND = _NEAR_MISS_BAND
+# No band constant any more: both tier edges are settings. See
+# wtr.core.report_flags for why deriving one from the other was wrong.
 
 
 def _num(value: float) -> str:
@@ -136,7 +133,7 @@ def strong_red_rule(band: int) -> CellIsRule:
     return rule
 
 
-def near_miss_rule(threshold: float) -> CellIsRule:
+def near_miss_rule(clean_from: float) -> CellIsRule:
     """Average below the threshold but close to it — yellow, not red.
 
     priority=3, below average_red_rule's 2, and the band is expressed as "below
@@ -147,13 +144,13 @@ def near_miss_rule(threshold: float) -> CellIsRule:
     Letting the red rule stop first partitions the range exactly, with no gap and
     no arithmetic on the upper edge.
     """
-    rule = CellIsRule(operator="lessThan", formula=[_num(threshold)],
+    rule = CellIsRule(operator="lessThan", formula=[_num(clean_from)],
                       fill=_YELLOW_FILL, font=_YELLOW_FONT)
     rule.priority = 3
     return rule
 
 
-def average_red_rule(threshold: float, band: float = NEAR_MISS_BAND) -> CellIsRule:
+def average_red_rule(red_below: float) -> CellIsRule:
     """Average far enough below the threshold to be a real shortfall.
 
     priority=2 with stopIfTrue, so a cell this rule matches is never also
@@ -161,7 +158,7 @@ def average_red_rule(threshold: float, band: float = NEAR_MISS_BAND) -> CellIsRu
     Pinned for the same reason strong_red_rule() is: precedence must not depend on
     which add() call reached the sheet first.
     """
-    rule = CellIsRule(operator="lessThan", formula=[_num(threshold - band)],
+    rule = CellIsRule(operator="lessThan", formula=[_num(red_below)],
                       fill=_RED_FILL, font=_RED_FONT, stopIfTrue=True)
     rule.priority = 2
     return rule

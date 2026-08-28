@@ -298,7 +298,8 @@ def write_general_report(workbook: Workbook, report: WeeklyReport) -> Worksheet:
         _band(ws, dept_row, max(dept_row, last_member))
 
     total_row = _write_grand_total(ws, report, row, member_ranges, dept_rows)
-    _add_conditional_formatting(ws, member_ranges, total_row, threshold)
+    _add_conditional_formatting(ws, member_ranges, total_row, threshold,
+                               standard_hours)
 
     for column, width in COL_WIDTHS.items():
         ws.column_dimensions[column].width = width
@@ -355,7 +356,8 @@ def _write_grand_total(ws: Worksheet, report: WeeklyReport, total_row: int,
 
 def _add_conditional_formatting(ws: Worksheet,
                                 member_ranges: Sequence[tuple[int, int]],
-                                total_row: int, threshold: float) -> None:
+                                total_row: int, threshold: float,
+                                standard_hours: float) -> None:
     """Highlighting, over member rows only.
 
     Department and Grand Total rows are deliberately excluded from the average and
@@ -369,12 +371,15 @@ def _add_conditional_formatting(ws: Worksheet,
         ws.conditional_formatting.add(f"O{first}:O{last}",
                                       brand.average_red_rule(threshold))
         ws.conditional_formatting.add(f"O{first}:O{last}",
-                                      brand.near_miss_rule(threshold))
+                                      brand.near_miss_rule(standard_hours))
         ws.conditional_formatting.add(f"N{first}:N{last}", brand.shortfall_rule())
         first_prior = get_column_letter(Q_COL)
         last_prior = get_column_letter(Q_COL + 2)
+        # The prior weeks use the STANDARD DAY, matching column T's definition of a
+        # non-compliant week. The two must agree: a week painted clean in Q:S but
+        # counted in T would be a sheet arguing with itself.
         ws.conditional_formatting.add(
-            f"{first_prior}{first}:{last_prior}{last}", brand.red_rule(threshold))
+            f"{first_prior}{first}:{last_prior}{last}", brand.red_rule(standard_hours))
     if member_ranges:
         t_range = f"T{HEADER_ROW + 1}:T{total_row}"
         ws.conditional_formatting.add(t_range, brand.strong_red_rule(2))

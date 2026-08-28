@@ -16,7 +16,7 @@ DEFAULTS: dict = {
     "regular_days_baseline": 4.86,
     "standard_hours": 7.0,
     "half_day_weight": 0.5,
-    "red_threshold": 7.0,
+    "red_threshold": 6.9,
     "holiday_locations": ["Offshore", "Karachi"],
     # Email. Recipients are ordinary config, not secrets -- no password is ever
     # stored for email, because Outlook sends through the user's own authenticated

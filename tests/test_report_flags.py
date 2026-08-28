@@ -7,7 +7,7 @@ import pytest
 
 from wtr.core.model import DeptRow, MemberRow, Settings, WeeklyReport
 from wtr.core.report_flags import (
-    AVERAGE_BELOW, AVERAGE_NEAR_MISS, DIFFERENCE_SHORT, NEAR_MISS_BAND,
+    AVERAGE_BELOW, AVERAGE_NEAR_MISS, DIFFERENCE_SHORT,
     PRIOR_WEEK_BELOW, REPEAT_NON_COMPLIANCE, flagged_members, flags_for_member,
     flags_for_report, summarise,
 )
@@ -48,15 +48,23 @@ def test_an_average_just_below_the_threshold_is_amber_not_red():
     assert near.severity == "amber"
 
 
-def test_the_tier_boundary_is_exactly_the_band():
-    """6.90 is amber, 6.89 is red. The boundary is the whole point of two tiers."""
-    edge = S.red_threshold - NEAR_MISS_BAND
-    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=edge), S))
-    assert AVERAGE_BELOW in kinds(flags_for_member(member(average=edge - 0.01), S))
+def test_the_tier_boundary_is_the_red_flag_threshold_itself():
+    """The operator's own words: below 6.90 is red, 6.90 or greater is amber.
+
+    Both edges are settings -- red_threshold and standard_hours -- so this uses the
+    operator's real configuration rather than a constant. An earlier version derived
+    the red edge as `red_threshold - 0.1`, which turned their 6.90 into 6.80.
+    """
+    live = Settings(red_threshold=6.90, standard_hours=7.00)
+    assert AVERAGE_BELOW in kinds(flags_for_member(member(average=6.89), live))
+    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=6.90), live))
+    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=6.99), live))
+    clean = kinds(flags_for_member(member(average=7.00), live))
+    assert AVERAGE_BELOW not in clean and AVERAGE_NEAR_MISS not in clean
 
 
-def test_an_average_at_the_threshold_is_not_flagged_at_all():
-    flags = flags_for_member(member(average=S.red_threshold), S)
+def test_an_average_at_a_standard_day_is_not_flagged_at_all():
+    flags = flags_for_member(member(average=S.standard_hours), S)
     assert AVERAGE_BELOW not in kinds(flags)
     assert AVERAGE_NEAR_MISS not in kinds(flags)
 
@@ -186,25 +194,43 @@ def test_flagged_members_are_distinct():
     assert flagged_members(flags_for_report(report)) == ["one"]
 
 
-def test_a_custom_threshold_moves_both_average_tiers():
-    """Only the AVERAGE tiers move with red_threshold.
+def test_the_two_tier_edges_move_independently():
+    """They are two settings, so they can be set apart or together.
+
+    Widening the gap must widen the amber band, not shift a fixed-width one.
+    """
+    wide = Settings(red_threshold=6.0, standard_hours=7.0)
+    assert AVERAGE_BELOW in kinds(flags_for_member(member(average=5.99), wide))
+    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=6.5), wide))
+    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=6.99), wide))
+
+    narrow = Settings(red_threshold=6.95, standard_hours=7.0)
+    assert AVERAGE_BELOW in kinds(flags_for_member(member(average=6.94), narrow))
+    assert AVERAGE_NEAR_MISS in kinds(flags_for_member(member(average=6.96), narrow))
+
+
+def test_lowering_the_red_threshold_widens_amber_rather_than_moving_it():
+    """`red_threshold` is the red/amber edge; `standard_hours` is the amber/clean one.
+
+    Lowering the red edge to 6.0 while the standard day stays 7.0 makes 6.50 amber
+    rather than red -- the band between them WIDENS. It does not slide, because it
+    is not a fixed-width band: it is simply the space between two settings.
 
     The Difference is measured against Expected Hours, which comes from
-    `standard_hours` -- a different setting. Lowering the red threshold to 6.0 while
-    the standard day stays 7.0 therefore stops flagging a 6.50 average but still
-    reports the hours it is short of a 7.00-hour day, and both are correct: one
-    asks "is this person's daily rate acceptable", the other "did the week's hours
-    arrive". Filtering to the average kinds keeps this test about the one it names.
+    `standard_hours`, so a 6.50 average is still reported as short of a 7.00-hour
+    day. Both are correct: one asks "is this person's daily rate acceptable", the
+    other "did the week's hours arrive".
     """
-    lenient = Settings(red_threshold=6.0)
+    lenient = Settings(red_threshold=6.0, standard_hours=7.0)
     tiers = {AVERAGE_BELOW, AVERAGE_NEAR_MISS}
 
     def average_kinds(average):
         return [k for k in kinds(flags_for_member(member(average=average), lenient))
                 if k in tiers]
 
-    assert average_kinds(6.5) == []
-    assert average_kinds(5.95) == [AVERAGE_NEAR_MISS]
-    assert average_kinds(5.0) == [AVERAGE_BELOW]
+    assert average_kinds(6.5) == [AVERAGE_NEAR_MISS]
+    assert average_kinds(6.99) == [AVERAGE_NEAR_MISS]
+    assert average_kinds(5.99) == [AVERAGE_BELOW]
+    assert average_kinds(7.0) == []
     # And the shortfall against the 7.00-hour standard day is still reported.
     assert DIFFERENCE_SHORT in kinds(flags_for_member(member(average=6.5), lenient))

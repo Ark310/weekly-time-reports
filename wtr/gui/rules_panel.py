@@ -233,18 +233,16 @@ class RulesPanel(QWidget):
         loosely: "below 7" covers both tiers, and "6.90 or above is amber" would
         make 8.00 amber too. The band is half-open -- 6.90 IS amber, 7.00 is not.
         """
-        from wtr.report import brand
-
-        threshold = settings.red_threshold
-        near = threshold - brand.NEAR_MISS_BAND
+        red_below = settings.red_threshold
+        clean_from = settings.standard_hours
         rows = [
-            ("Red flag", f"below {near:.2f}", "red fill, dark red text",
-             "A real shortfall. Worth asking about."),
-            ("Amber", f"{near:.2f} up to but not including {threshold:.2f}",
+            ("Red flag", f"below {red_below:.2f}", "red fill, dark red text",
+             f"Below the Red-flag threshold set above. A real shortfall."),
+            ("Amber", f"{red_below:.2f} up to but not including {clean_from:.2f}",
              "amber fill, brown text",
-             "A near miss - close enough that chasing it would be noise."),
-            ("Clean", f"{threshold:.2f} and above", "no fill",
-             "Met the standard working day."),
+             "Cleared the red-flag threshold but short of a standard working day."),
+            ("Clean", f"{clean_from:.2f} and above", "no fill",
+             "Met the standard working day set above."),
         ]
         self.thresholds.setRowCount(len(rows))
         for row, values in enumerate(rows):
