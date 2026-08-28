@@ -112,10 +112,11 @@ other than the code to decide it.*
 
 **Needs a decision from the operator, not from the code:**
 
-- **~89.6 hours from members with `included=False`.** They are excluded from every
-  department, the Grand Total *and* the company-wide figure. Either give them a
-  department and include them, or confirm the exclusion is deliberate. The tool
-  reports them as a deviation on every run so the number is never silently lost.
+- **~89.6 hours from members with `included=False`.** PARTLY SETTLED in v1.0.1:
+  `B.Bailey` was confirmed a real, separate person in Development and is now
+  selected, so his 122.26 h reaches a total. `M.Remy`, `A.Priya`, `wynn` and
+  `fenwick` remain excluded and unresolved. The tool reports them as a deviation on
+  every run so the number is never silently lost.
 - **Simcoe Day, and `holiday_locations`.** Simcoe Day (2026-08-03) is location
   `Onshore` while `holiday_locations` is `['Karachi', 'Offshore']`, so it was not
   taken off Regular Days on the Monday of a reported week. If onshore staff had the
@@ -124,7 +125,8 @@ other than the code to decide it.*
   them "not in your holiday locations" rather than hiding them, so the question is
   now visible in the app instead of only in this document.
 
-  **The backfill gives this a sharper answer than it had.** Across the portal's
+  **SETTLED in v1.0.1: leave the setting alone.** The backfill gives this a
+  sharper answer than it had. Across the portal's
   whole seven-year calendar there are only **four `Onshore` entries**, and two of
   them are plainly not real holidays: `jhkhjkhjk4` (2025-12-11) and a lower-cased
   `christmas` (2024-12-25). The other two are Simcoe Day and an unnamed 2020-01-20.
@@ -1069,3 +1071,191 @@ that overstates its reason is one nobody trusts the next time.
 signed difference, the department row placement, the live `SUM`, the stop-if-true
 tier boundary, the team boxes, header wrapping, the flag severities, the clean-week
 sheet — and every one was caught.
+
+
+# v1.0.1 — LateIn/EarlyOut, the two flag tiers, and a UI audit (2026-08-28)
+
+Named 1.0.1 rather than 0.0.12 at the operator's instruction. The engine has now
+produced a correct weekly report against live portal data for several weeks, and
+the version number should say so.
+
+## The leave weighting had a hole, and a new type fell straight into it
+
+The engine recognised three leave types — `leave`, `sick`, `half day` — and gave
+**everything else 1.0**. The operator added a fourth on the portal,
+`LateIn/EarlyOut`, and 38 records of it were live before the tool had ever heard
+of the name.
+
+Being late was therefore charged as **a whole day of approved absence**, and that
+is wrong in the most damaging direction available. A day off lowers Expected Work
+Days, which shrinks the divisor, which *raises* the average — so somebody who
+turned up late read **better** than somebody who was punctual. Measured on the
+08-17 week with the leave data held still and only the weight moved:
+
+| | LateIn = 1 (before) | LateIn = 0 (after) |
+|---|---|---|
+| Company expected hours | 1,258.88 | **1,391.88** (+133.00) |
+| Company Difference | +68.12 | **−64.88** |
+
+Seven people who read clean are now correctly red: `quinlan` 7.60 → 6.03, `slena`
+7.85 → 6.23, `tremont` 8.54 → 6.78, `uhartley` 14.25 → 6.87, `m.uma` 8.22 →
+6.52, `wade.jamie` 8.29 → 6.59, and `whitaker.brooks` 9.43 → 6.99.
+
+**Expected Hours go UP under the fix.** They were being wrongly pulled down. The
+operator spotted that from the direction alone and was right to stop the build.
+
+Weights now live in **one table** instead of an inline conditional, because an
+inline conditional is exactly how an undeclared type came to cost a day:
+
+```
+Leave 1.0    Absent 1.0    Sick 1.0    Half Day (from settings)    LateIn 0.0
+anything unknown 1.0, and it still raises a deviation
+```
+
+## Column Y: Number of LateIn/EarlyOut this Week
+
+At the end of the workbook, the PDF and the app grid, with department and Grand
+Total sums. Blank at zero, like the non-compliance count — a column of noughts
+hides the rows that carry something.
+
+Counted per **day**, not per record: `tremont` has two LateIn rows for 2026-08-24
+(IDs 940 and 993) and that is one late day. It is tracked separately from the
+absence map on purpose — that map keeps one entry per day at the largest weight,
+so `xavier`, who was on a half day *and* late, would keep `HALF DAY` and lose the
+late entirely. Both facts are recorded: 0.5 deducted, and 1 counted.
+
+## The two flag tiers came from an invented constant
+
+The operator set "Red-flag threshold" to **6.90** because 6.90 is the boundary
+they think in: below it is a red flag, 6.90 or greater is amber. The code read
+that setting as the *clean* bar and derived the red edge as `threshold − 0.1`, so
+their 6.90 produced red below **6.80** and amber 6.80–6.89. Nobody chose 6.80 and
+it appears in no setting.
+
+Both edges were already configured, under their own names:
+
+```
+red     average <  red_threshold                   6.90
+amber   red_threshold <= average < standard_hours   6.90 – 6.99
+clean   average >= standard_hours                   7.00
+```
+
+so `NEAR_MISS_BAND` is gone. A constant invented to bridge two settings that
+already meet is a third source of truth for a boundary that had two. The default
+`red_threshold` moves 7.0 → 6.9; left equal to `standard_hours` it collapsed the
+amber band to nothing, which is why the band had to be invented at all.
+
+Column T and the prior-week columns Q:S now both key off `standard_hours`. They
+were disagreeing — T counted below `red_threshold` while Q:S painted below the
+number the amber rule used — so a week could be painted clean and counted
+non-compliant anyway.
+
+The Rules tab states all of it in numbers, in a table tinted in the same red and
+amber the grid uses.
+
+## The PDF prints the workbook's column names
+
+It was **already landscape** — the abbreviations (`Reg`, `Abs`, `Rep`, `Diff`)
+were simply short strings in the column table, not a width limit, and the note in
+v0.0.11 saying otherwise was wrong. The full names are wider than their columns,
+so the heading band wraps them and its height is **measured** from the tallest
+wrapped name rather than guessed. Wrapped, never elided: an ellipsis is right for
+a value and wrong for a heading, since "Approved Absent days for the We…" names
+nothing.
+
+## Identity, settled with the operator
+
+* **`B.Bailey` and `emerson.bailey` are two different people** — separate emails,
+  departments and teams on the portal. `B.Bailey` → Development (id 1562),
+  `emerson.bailey` → SQA (id 1417). Their leave and ledger records were already
+  cleanly separate. B.Bailey is now selected, so his 122.26 h reaches a total for
+  the first time.
+* **`m.chen` is `m.chen01`** — his portal email is literally
+  `user@contoso.example`. HR files his leave under the shorter name, so
+  `m.chen` is now an alias and one Half Day (ID 653) that counted for nobody now
+  counts for him.
+* `htheo` has left and is out of scope.
+
+## Departments read from the portal
+
+`scripts/fetch_departments.py` opens each selected member's Edit page and reads
+Department. The user list has no such column and its API returns an encrypted
+payload, so the Edit page is the only source. Nothing is typed, no dropdown is
+opened, `Update User` is never clicked, and every row is checked for
+`Organization == "Contoso"` **before** its Edit button is touched — a first
+probe without that check landed on a Woodgrove Bank user.
+
+Two rules the write obeys: a **blank** portal Department never overwrites a roster
+one (`oakes` has none set on the portal while the roster correctly has him in
+Business Services), and only `department` is touched. Run across all 45 selected
+members: 43 matched, 2 differed — `hayden` Deployment → Development, `vance`
+Business Services → **Database Administration**, a department the roster did not
+have.
+
+## Holiday history back-filled
+
+`scripts/backfill_holidays.py` seeds the running history from the portal's whole
+calendar in one read: **50 holidays, 2019-10-05 to 2026-08-26**. Two findings from
+the calendar itself — it has **no entries at all for 2022 or 2023**, and `Onshore`
+has four entries in seven years of which two are test rows (`jhkhjkhjk4`, a
+lower-cased `christmas`). That last one settles the Simcoe Day question: adding
+`Onshore` to `holiday_locations` today would deduct a working day for
+`jhkhjkhjk4`.
+
+## The UI, audited rather than restyled
+
+Run against the Apple HIG reference set (installed at
+`.claude/skills/apple-design-skill`, cloned not committed).
+
+**Critical — contrast.** Disabled buttons were `#eeeeee` on `#b7bcd6`: **1.62:1**
+against a 4.5:1 minimum. It mattered more than a disabled state normally would,
+because Save Excel, Save PDF and Email report are all disabled until a report has
+run — that was their everyday appearance, and the operator could not read what the
+buttons would do. Now 4.90:1. Every text pair is measured and asserted in the
+suite, with a test on the ratio helper itself so a buggy helper cannot pass
+everything, and a test that the disabled state does not end up with *more*
+contrast than the enabled one.
+
+**High — legibility.** The four table buttons read "Open Members in a tab" and
+were elided to "en Members in a". Now `Members`, `Departments`, `Deviations`,
+`Billable review`, each with a minimum width from its own sizeHint.
+
+**High — the Rules tab was unreadable**: three tables in a ~590px column, with
+everything past the second spin box under the fold. It is a top-level tab now.
+That move exposed a bug — the close-cross stripping loop was `for index in (0, 1)`,
+so Rules arriving in front of Email left a stray close cross on a tab the user
+cannot reopen. Driven off `PERMANENT_TABS` now.
+
+**Medium — rhythm.** A five-step type scale (21/16/14/12/11) and one 4px spacing
+unit replace padding set per-widget at 4, 6, 8, 10, 12 and 14.
+
+## The People tab counts what the report will cover
+
+"44 of 80 people selected, across 8 department(s)" above the tree, and "4 of 8"
+beside each department. Both count the whole roster, not the filtered view — a
+count that shrank as you typed would read as people being deselected. The count
+sits in its own column rather than appended to the department label, which
+round-trips through `_department_from_label`.
+
+## Things caught by tests, and one test caught by a mutation
+
+* The app heading wrapped **after the slash**, so it flattened to "LateIn/
+  EarlyOut" on the clipboard and stopped matching the workbook heading it exists
+  to mirror. A newline in a heading may only ever stand in for a space.
+* A Sunday guard inside `late_instances` **could not fire** — the window it
+  iterates is Mon–Sat by construction — and its test passed against a mutation
+  that deleted the guard outright. Guard removed, test rewritten to assert the
+  guarantee at its real source.
+* A second test written for the heading rule turned out **self-referential**: it
+  compared a derivation against itself and passed against the very mutation it
+  was written for. Removed; the workbook-comparison test is what actually catches
+  it.
+* The People tree lost its member **names** when the "Selected" column arrived —
+  Qt split the width evenly, leaving column 0 at checkbox width.
+
+## Verification
+
+779 tests. Mutation-verified across this version: the leave weights (9), the flag
+tiers, the late count, the PDF and app columns, the contrast floor (2), and the
+close-cross stripping. Replay unchanged at 506 documented legacy differences and
+zero renderer differences. Excel opens the workbook with no repair prompt.
