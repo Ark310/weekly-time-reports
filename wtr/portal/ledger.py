@@ -132,6 +132,27 @@ def windows_outside_coverage(monday: date, today: date) -> list[list[date]]:
     return [w for w in windows if w[0].year not in years and w[-1].year not in years]
 
 
+def coverage_refusal(monday: date, today: date) -> str | None:
+    """Why this week cannot be run, or None when it can.
+
+    Split out of `fetch_ledger` so the GUI can ask the same question BEFORE
+    opening a browser. `fetch_ledger` still raises it -- that check is the one
+    that cannot be bypassed -- but reaching it costs a browser launch, a login
+    and, past that, an export wait measured between 69s and over 180s. Paying
+    all of it to be told the week was never possible is a bad trade, and two
+    copies of the wording would be a worse one.
+    """
+    outside = windows_outside_coverage(monday, today)
+    if not outside:
+        return None
+    spans = ", ".join(f"{w[0]}..{w[-1]}" for w in outside)
+    return (
+        f"the portal cannot supply {len(outside)} of the 4 windows this "
+        f"report needs: {spans}. Only {sorted(coverage_years(today))} are "
+        f"available ('YTD' plus 'Last Year' as of {today}). Refusing to run: "
+        f"the export would come back non-empty with no rows in the window, "
+        f"producing 0.00 hours for every member with no deviation at all.")
+
 
 _TRAILING_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*$")
 
@@ -334,15 +355,9 @@ def fetch_ledger(browser: PortalBrowser, monday: date, download_dir: Path,
     which is the year the portal's YTD report covers. `today` must be passed
     explicitly rather than read here, so the decision is testable.
     """
-    outside = windows_outside_coverage(monday, today)
-    if outside:
-        spans = ", ".join(f"{w[0]}..{w[-1]}" for w in outside)
-        raise RuntimeError(
-            f"the portal cannot supply {len(outside)} of the 4 windows this "
-            f"report needs: {spans}. Only {sorted(coverage_years(today))} are "
-            f"available ('YTD' plus 'Last Year' as of {today}). Refusing to run: "
-            f"the export would come back non-empty with no rows in the window, "
-            f"producing 0.00 hours for every member with no deviation at all.")
+    refusal = coverage_refusal(monday, today)
+    if refusal:
+        raise RuntimeError(refusal)
 
     reports = [REPORT_YTD]
     if needs_last_year(monday, today):

@@ -2109,3 +2109,112 @@ def test_no_permanent_tab_carries_a_close_cross(qapp, monkeypatch, tmp_path):
     assert [win.top_tabs.tabText(i) for i in range(len(PERMANENT_TABS))]         == list(PERMANENT_TABS)
     for index, title in enumerate(PERMANENT_TABS):
         assert bar.tabButton(index, _CLOSE_SIDE) is None,             f"the {title} tab can be closed and should not be"
+
+
+# ------------------------------------------------------- the Week field's year
+#
+# All four tests below exist because of one real failure, on 2026-09-09: two
+# consecutive runs were aimed at 2027-08-30 and 2027-08-23 and were refused by
+# `fetch_ledger` after a browser launch and a login. Nothing in the code could
+# produce a 2027 date. The field produced it: `QDateEdit` defaults to a
+# 1752-09-14..9999-12-31 range, its display format puts the YEAR in the leftmost
+# section, and one mouse-wheel notch over that section is one year. Both failing
+# weeks are exactly monday_of(intended + 1 year) for the two dates this window
+# itself puts in the field -- the restored snapshot's week and "Last complete
+# week". And every label here is MM-DD, so "Starting run for 08-30 to 09-04"
+# looked completely normal.
+
+
+def test_the_week_field_refuses_a_year_the_portal_cannot_supply(qapp, monkeypatch,
+                                                                tmp_path):
+    """An unbounded QDateEdit is how a run ends up aimed at 2027."""
+    from datetime import date
+
+    from PySide6.QtCore import QDate
+
+    from wtr.gui.main_window import selectable_week_range
+
+    floor, ceiling = selectable_week_range(date(2026, 9, 9))
+    # The floor is the first day the "Last Year" report can reach.
+    assert floor == date(2025, 1, 1)
+    # The ceiling is THIS week's Monday, not the last complete one: a mid-week
+    # look at the current partial week has always been allowed and stays so.
+    assert ceiling == date(2026, 9, 7)
+
+    win = _window(monkeypatch, tmp_path)
+    assert win.week_edit.minimumDate().year() >= date.today().year - 1
+    assert win.week_edit.maximumDate().toPython() <= date.today()
+    # The accident itself: the year can no longer be stepped into the future.
+    win.week_edit.setDate(QDate(2027, 8, 31))
+    assert win.selected_monday().year <= date.today().year
+
+
+def test_a_stray_wheel_over_the_week_field_does_not_move_the_week(qapp, monkeypatch,
+                                                                  tmp_path):
+    """One notch used to be one year, with the pointer merely resting there."""
+    from datetime import date
+
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    win = _window(monkeypatch, tmp_path)
+    win.set_week(date(2026, 8, 24))
+    win.week_edit.clearFocus()
+    before = win.selected_monday()
+
+    notch = QWheelEvent(
+        QPoint(5, 5), win.week_edit.mapToGlobal(QPoint(5, 5)), QPoint(0, 0),
+        QPoint(0, 120), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False)
+    qapp.sendEvent(win.week_edit, notch)
+
+    assert win.selected_monday() == before
+
+
+def test_the_window_summary_names_the_year(qapp, monkeypatch, tmp_path):
+    """The drift was invisible because every label on screen was MM-DD."""
+    from datetime import date
+
+    win = _window(monkeypatch, tmp_path)
+    win.set_week(date(2026, 1, 26))
+    summary = win.window_summary()
+    assert "2026" in summary
+    # Still names all four windows, in the historical MM-DD column form.
+    assert "01-26 to 01-31" in summary
+    assert summary.count(" to ") == 4
+
+
+def test_an_unsupplyable_week_is_refused_before_the_browser_opens(qapp, monkeypatch,
+                                                                  tmp_path):
+    """`fetch_ledger` already refuses this, but only after a login and an export
+    wait measured at 69-180s. The operator should not pay for a week that was
+    never going to work."""
+    from datetime import date
+    from pathlib import Path as _P
+
+    import wtr.gui.main_window as mw
+
+    class _FixedToday(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 9, 9)
+
+    monkeypatch.setattr(mw, "date", _FixedToday)
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+
+    calls = []
+
+    def _never(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("the portal must not be touched for this week")
+
+    win = mw.MainWindow(fetcher=_never)
+    win.state.roster = [RosterEntry("moretti", "Moretti", "Dev")]
+    win.state.selected = {"moretti"}
+    # In the field's range, but its older history windows land in 2024, which
+    # neither the YTD nor the Last Year report covers.
+    win.set_week(date(2025, 1, 6))
+    win.run_synchronously()
+
+    assert calls == []
+    assert "cannot supply" in win.log_text()

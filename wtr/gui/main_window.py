@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from wtr import __version__
 from wtr.cli import output_path, resolve_monday
-from wtr.core.calendar import prior_windows, week_label, week_window
+from wtr.core.calendar import monday_of, prior_windows, week_label, week_window
 from wtr.gui import assets, palette
 from wtr.gui.gridcopy import enable_copy
 from wtr.gui.billable_pane import BillableReviewPane
@@ -58,6 +58,44 @@ _CLOSE_SIDE = QTabBar.ButtonPosition.RightSide
 
 
 PERMANENT_TABS: tuple[str, ...] = ("Home", "Rules", "Email")
+
+
+class WeekEdit(QDateEdit):
+    """A QDateEdit that ignores the wheel unless it has been clicked into.
+
+    On 2026-09-09 two runs went out aimed at 2027-08-30 and 2027-08-23. Nothing
+    in this codebase can produce a 2027 date; the field did. Its display format
+    puts the year in the LEFTMOST section, so that is the section the caret sits
+    on, and one wheel notch there is one whole year. Both bad weeks are exactly
+    monday_of(intended + 1 year) for the two dates this window itself writes
+    into the field. The pointer only has to be resting here while the operator
+    scrolls the log or the member list.
+
+    Focus-gating rather than blocking outright: deliberate wheel adjustment of a
+    focused spin-style widget is ordinary Qt behaviour, and the accident is
+    specifically the unfocused case.
+    """
+
+    def wheelEvent(self, event) -> None:
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
+def selectable_week_range(today: date) -> tuple[date, date]:
+    """The dates the Week field will accept: (floor, ceiling).
+
+    The floor is the first day of the year the portal's "Last Year" report
+    covers -- nothing older can be fetched at all. The ceiling is THIS week's
+    Monday rather than the last complete one, because a mid-week look at the
+    current partial week has always been possible and is not what broke.
+
+    This bounds the field; it does not replace `coverage_refusal`. Early January
+    still has history windows in a year the portal cannot reach, and that case
+    is caught by the pre-flight check and again inside `fetch_ledger`.
+    """
+    return date(today.year - 1, 1, 1), monday_of(today)
 
 
 class MainWindow(QMainWindow):
@@ -139,8 +177,15 @@ class MainWindow(QMainWindow):
         header_layout.addLayout(titles)
         header_layout.addStretch(1)
 
-        self.week_edit = QDateEdit()
+        self.week_edit = WeekEdit()
         self.week_edit.setCalendarPopup(True)
+        # Bounded so the year cannot be stepped or typed into a range the portal
+        # has never heard of. Qt clamps to this, and the calendar popup greys the
+        # rest out, so the impossible week is unreachable rather than merely
+        # refused later.
+        floor, ceiling = selectable_week_range(date.today())
+        self.week_edit.setDateRange(QDate(floor.year, floor.month, floor.day),
+                                    QDate(ceiling.year, ceiling.month, ceiling.day))
         self.week_edit.dateChanged.connect(self._on_week_changed)
         self.last_week_button = QPushButton("Last complete week")
         self.last_week_button.clicked.connect(
@@ -368,10 +413,18 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------- date range
 
     def set_week(self, monday: date) -> None:
+        """Set the field, then label whatever it actually holds.
+
+        Read back rather than trusting `monday`: the field is range-bounded, so
+        Qt clamps a week outside it -- a restored snapshot older than the "Last
+        Year" report, for instance. Labelling the requested week instead of the
+        held one is how the summary would start disagreeing with the field, and
+        a label that disagrees with the field is the whole bug this guards.
+        """
         self.week_edit.blockSignals(True)
         self.week_edit.setDate(QDate(monday.year, monday.month, monday.day))
         self.week_edit.blockSignals(False)
-        self._refresh_window_label(monday)
+        self._refresh_window_label(self.selected_monday())
 
     def selected_monday(self) -> date:
         qd = self.week_edit.date()
@@ -385,10 +438,30 @@ class MainWindow(QMainWindow):
         """Name all four windows before running, so the user can see what will be
         pulled rather than discovering it in the output."""
         windows = [week_window(monday), *prior_windows(monday, count=3)]
+        # The year is named because it used to be the one thing nothing showed.
+        # `week_label` stays MM-DD -- it is the historical O/P/Q column heading
+        # and the workbook filename, and neither may change shape.
+        years = sorted({w[0].year for w in windows} | {w[-1].year for w in windows})
+        span = str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
         self.window_label.setText(
-            "Pulling: " + "  ·  ".join(week_label(w) for w in windows))
+            f"Pulling ({span}): " + "  ·  ".join(week_label(w) for w in windows))
 
     # -------------------------------------------------------------------- run
+
+    def _unsupplyable_week(self, monday: date, today: date) -> str | None:
+        """The portal's refusal for this week, asked BEFORE the browser opens.
+
+        `fetch_ledger` raises the same message and remains the check that cannot
+        be bypassed. Asking here as well only changes what the wait costs: the
+        refusal used to arrive after a browser launch and a login, so the run
+        looked like it had started and then blamed the portal.
+
+        Imported inside the method to match the rest of this file: a top-level
+        `wtr.portal` import would pull Playwright in just to open a window.
+        """
+        from wtr.portal.ledger import coverage_refusal
+
+        return coverage_refusal(monday, today)
 
     def start_run(self) -> None:
         ok, why = self.state.can_run()
@@ -398,10 +471,17 @@ class MainWindow(QMainWindow):
         request = self._build_request()
         monday = request.monday
 
+        refusal = self._unsupplyable_week(monday, request.today)
+        if refusal:
+            self._log(f"Run failed: {refusal}")
+            QMessageBox.critical(self, "Week not available", refusal)
+            return
+
         self.run_button.setEnabled(False)
         self.progress.setValue(0)
         self.progress.setVisible(True)
-        self._log(f"Starting run for {week_label(week_window(monday))}")
+        self._log(f"Starting run for {week_label(week_window(monday))} "
+                  f"(week of {monday.isoformat()})")
 
         self._thread = QThread(self)
         self._worker = PortalWorker(request, fetcher=self._fetcher,
@@ -424,6 +504,10 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         request = self._build_request()
+        refusal = self._unsupplyable_week(request.monday, request.today)
+        if refusal:
+            self._log(f"Run failed: {refusal}")
+            return
         worker = PortalWorker(request, fetcher=self._fetcher,
                                     ticket_fetcher=self._ticket_fetcher)
         worker.progress.connect(self._on_progress)
