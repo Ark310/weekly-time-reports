@@ -43,3 +43,17 @@ Thumbs.db
 #   git clone --depth 1 https://github.com/dickwu/apple-design-skill \
 #       .claude/skills/apple-design-skill
 .claude/skills/apple-design-skill/
+
+# Portfolio hardening: raw exports, dumps and local secrets never ship
+/*_users.json
+Errors/
+Sample Output/
+*.xlsx
+*.pdf
+.env
+.env.*
+env/
+.claude/
+.wolf/
+.idea/
+.vscode/

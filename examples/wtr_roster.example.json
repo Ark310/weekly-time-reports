@@ -1,0 +1,8 @@
+{
+  "members": [
+    {"username": "alex.chen", "display_name": "Alex Chen", "department": "Development", "aliases": [], "included": true},
+    {"username": "priya.patel", "display_name": "Priya Patel", "department": "SQA", "aliases": ["p.patel"], "included": true},
+    {"username": "sam.rivera", "display_name": "Sam Rivera", "department": "Deployment", "aliases": [], "included": true},
+    {"username": "jordan.lee", "display_name": "Jordan Lee", "department": "Management", "aliases": [], "included": false}
+  ]
+}

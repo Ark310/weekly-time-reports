@@ -1,0 +1,8 @@
+{
+  "holidays": [
+    {"day": "2026-01-01", "name": "New Year's Day", "entry_type": "Holiday", "location": "Onshore"},
+    {"day": "2026-07-01", "name": "Canada Day", "entry_type": "Holiday", "location": "Onshore"},
+    {"day": "2026-08-14", "name": "Independence Day", "entry_type": "Holiday", "location": "Offshore"},
+    {"day": "2026-12-25", "name": "Christmas Day", "entry_type": "Holiday", "location": "Onshore"}
+  ]
+}
