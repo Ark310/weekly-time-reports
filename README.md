@@ -10,6 +10,10 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Built with Claude Code](https://img.shields.io/badge/Built%20with-Claude%20Code-d97757?logo=anthropic)
 
+<!-- showcase:banner:start -->
+> 🧭 Part of **Abdul Raqeeb Khatri's portfolio**: [📂 Hub](https://github.com/Ark310/portfolio) · [🌐 Site](https://ark310.github.io) · [💼 Experience](https://github.com/Ark310/experience)
+<!-- showcase:banner:end -->
+
 ## Overview
 
 Every week an analyst exported a month of time-ledger rows from the company **support portal**,
@@ -25,6 +29,21 @@ Weekly Time Reports replaces the process end to end. It pulls the data from the 
 availability from real leave and holiday records, and writes the same workbook layout the team
 already reads, **with every deviation from the legacy numbers logged** instead of silently
 reproduced.
+
+<!-- showcase:why-impact:start -->
+## 💡 Why I Built It
+
+Every week an analyst pivoted a month of time-ledger rows in Excel, hand-typed leave markers and kept divisors current by hand. An audit of the old workbooks found five arithmetic defects.
+
+## 📈 Impact
+
+- Replaced the manual workbook with a one-click run that outputs Excel, PDF and a scheduled Outlook email.
+- Matched the legacy workbook 48 of 48 before cut-over, then logged every deviation instead of silently copying the old defects.
+- Availability-aware hours from real leave and holiday records; the deviation log was cut from 111 to 30 on real data.
+- 11 tagged releases in 31 days.
+
+`48/48 legacy match` · `783 tests` · `11 releases`
+<!-- showcase:why-impact:end -->
 
 ## Features
 
@@ -175,6 +194,14 @@ recorded in the handoff doc, not buried in code.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+<!-- showcase:footer:start -->
+---
+
+<p align="center"><a href="https://github.com/Ark310/portfolio">← Back to the portfolio hub</a> · <a href="https://ark310.github.io">Interactive site</a> · <a href="https://github.com/Ark310/experience">Experience</a></p>
+
+**Related projects:** [Resource Matrix](https://github.com/Ark310/resource-matrix) · [Support Portal Dashboard Widgets](https://github.com/Ark310/support-portal-dashboard-widgets) · [Weekly Ticket Status Reporter](https://github.com/Ark310/weekly-ticket-status-reporter)
+<!-- showcase:footer:end -->
 
 ## Author
 
