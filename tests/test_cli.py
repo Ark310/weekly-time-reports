@@ -426,3 +426,91 @@ def test_the_parser_accepts_repeated_to_flags():
     args = parse_args(["--headless-email", "--to", "a@x.com", "--to", "b@x.com"])
     assert args.to == ["a@x.com", "b@x.com"]
     assert parse_args(["--headless-email"]).to is None
+
+
+# ------------------------------------- the two-factor provider reaches the portal
+#
+# Both real fetchers open their own browser and sign in, so a run asks for two
+# codes. If either forgets to forward the provider, the prompt never appears and
+# the run dies on "there is no way to supply one" -- with the app sitting right
+# there, able to ask. Neither fetcher had any test before this.
+
+
+class _FakeBrowserCtx:
+    def __init__(self, *args, **kwargs):
+        self.base = "https://example.test"
+        self.timeout_ms = 30_000
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _stub_portal(monkeypatch, seen):
+    """Replace every portal call the default fetchers make. No browser starts."""
+    import wtr.portal.browser as browser_mod
+    import wtr.portal.holidays as holidays_mod
+    import wtr.portal.ledger as ledger_mod
+    import wtr.portal.leaves as leaves_mod
+    import wtr.portal.login as login_mod
+    import wtr.portal.roster as roster_mod
+    import wtr.portal.tickets as tickets_mod
+    import wtr.store.creds as creds_mod
+
+    monkeypatch.setattr(browser_mod, "PortalBrowser", _FakeBrowserCtx)
+    monkeypatch.setattr(creds_mod, "load_password", lambda user: "s3cret")
+
+    def fake_login(browser, username, password, code_provider=None):
+        seen.append(code_provider)
+
+    monkeypatch.setattr(login_mod, "login", fake_login)
+    monkeypatch.setattr(ledger_mod, "fetch_ledger",
+                        lambda b, m, d, t: ([], [], []))
+    monkeypatch.setattr(leaves_mod, "fetch_leaves", lambda b: ([], []))
+    monkeypatch.setattr(holidays_mod, "fetch_holidays", lambda b: ([], []))
+    monkeypatch.setattr(roster_mod, "fetch_users", lambda b: ([], []))
+    monkeypatch.setattr(tickets_mod, "fetch_ticket_facts", lambda b, d: ({}, []))
+
+
+def test_the_ledger_fetcher_hands_the_portal_a_way_to_ask_for_a_code(monkeypatch):
+    from datetime import date
+
+    from wtr.cli import _default_fetcher
+
+    seen = []
+    _stub_portal(monkeypatch, seen)
+    provider = lambda attempt, reason="": "123456"   # noqa: E731
+
+    _default_fetcher({"username": "AbdulK", "portal_url": "https://example.test"},
+                     date(2026, 8, 31), date(2026, 9, 9), code_provider=provider)
+    assert seen == [provider]
+
+
+def test_the_tickets_fetcher_hands_the_portal_a_way_to_ask_for_a_code(monkeypatch):
+    from wtr.cli import _default_ticket_fetcher
+
+    seen = []
+    _stub_portal(monkeypatch, seen)
+    provider = lambda attempt, reason="": "123456"   # noqa: E731
+
+    _default_ticket_fetcher({"username": "AbdulK",
+                             "portal_url": "https://example.test"},
+                            code_provider=provider)
+    assert seen == [provider]
+
+
+def test_an_unattended_run_passes_no_provider_and_so_fails_loudly(monkeypatch):
+    """The weekly --headless-email task. Nothing can answer a prompt there, so
+    the fetcher must hand the portal None and let login() say what to do rather
+    than hang waiting for a dialog nobody will ever see."""
+    from datetime import date
+
+    from wtr.cli import _default_fetcher
+
+    seen = []
+    _stub_portal(monkeypatch, seen)
+    _default_fetcher({"username": "AbdulK", "portal_url": "https://example.test"},
+                     date(2026, 8, 31), date(2026, 9, 9))
+    assert seen == [None]

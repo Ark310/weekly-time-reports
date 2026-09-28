@@ -2218,3 +2218,146 @@ def test_an_unsupplyable_week_is_refused_before_the_browser_opens(qapp, monkeypa
 
     assert calls == []
     assert "cannot supply" in win.log_text()
+
+
+# ------------------------------------------------- the two-factor code prompt
+#
+# The portal's code expires in 30 seconds, so it is asked for mid-run, from the
+# worker thread, and Qt forbids touching a dialog from anywhere but the UI
+# thread. The worker emits; this window shows the box and hands the answer back.
+# A run signs in twice -- once for the ledger, once for the tickets report -- so
+# the prompt has to say which one it is for.
+
+
+def test_the_window_answers_the_workers_request_for_a_code(qapp, monkeypatch,
+                                                           tmp_path):
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(type(win), "_ask_for_two_factor_code",
+                        lambda self, attempt, reason: "123456")
+
+    worker = win._new_worker(win._build_request())
+    answered = []
+    monkeypatch.setattr(worker, "supply_code", answered.append)
+    worker.needs_code.emit(1, "")
+
+    assert answered == ["123456"]
+
+
+def test_a_cancelled_code_box_answers_with_nothing_rather_than_hanging(
+    qapp, monkeypatch, tmp_path,
+):
+    """The worker is parked on an Event. A dialog that is dismissed must still
+    produce an answer, or the run sits there until the wait times out."""
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(type(win), "_ask_for_two_factor_code",
+                        lambda self, attempt, reason: None)
+
+    worker = win._new_worker(win._build_request())
+    answered = []
+    monkeypatch.setattr(worker, "supply_code", answered.append)
+    worker.needs_code.emit(1, "")
+
+    assert answered == [None]
+
+
+def test_the_first_prompt_just_asks_for_the_code():
+    from wtr.gui.main_window import two_factor_prompt
+
+    asked = two_factor_prompt(1, "", "Fetching from the portal")
+    assert "6-digit" in asked
+    assert "Fetching from the portal" in asked
+
+
+def test_a_retry_prompt_says_what_the_portal_said_and_that_codes_expire():
+    """A wrong code and an expired one look identical from the portal's side.
+    Telling someone who was merely slow that they mistyped sends them looking
+    for a problem that is not there."""
+    from wtr.gui.main_window import two_factor_prompt
+
+    asked = two_factor_prompt(2, "That code has expired", "Fetching from the portal")
+    assert "That code has expired" in asked
+    assert "30" in asked
+    assert "attempt 2" in asked.lower()
+
+
+def test_the_prompt_names_the_step_so_the_second_code_is_not_a_surprise():
+    """A run signs in twice, about a minute apart. Without the step named, the
+    second box looks like the first one failing."""
+    from wtr.gui.main_window import two_factor_prompt
+
+    assert "tickets report" in two_factor_prompt(1, "", "Tickets report").lower()
+
+
+def test_a_code_travels_from_the_box_through_the_worker_into_the_portal(
+    qapp, monkeypatch, tmp_path,
+):
+    """End to end, the whole reason any of this exists: the portal challenges
+    mid-run, the worker (which may be on another thread) asks, this window shows
+    the box, and the answer reaches `login()` in time to be submitted.
+
+    Every link is unit-tested above; this proves they are actually joined. It
+    runs the REAL `login()` against a fake 2FA page -- no browser, no portal.
+    """
+    from datetime import date
+
+    from tests.test_portal_login import _FakeLoginBrowser, _FakeTwoFactorPage
+    from wtr.portal.login import login
+
+    page = _FakeTwoFactorPage(accepts="654321")
+
+    def fetcher_that_signs_in(settings, monday, today, *, code_provider=None):
+        login(_FakeLoginBrowser(page), "AbdulK", "s3cret",
+              code_provider=code_provider)
+        return ([], [], [], [], [], [], [])
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(type(win), "_ask_for_two_factor_code",
+                        lambda self, attempt, reason: "654321")
+
+    worker = win._new_worker(win._build_request())
+    # Stand in for the real fetcher the way PortalWorker wires it, so the code
+    # provider under test is the worker's own.
+    worker._fetcher = lambda s, m, t: fetcher_that_signs_in(
+        s, m, t, code_provider=worker._ask_for_code)
+    worker._fetcher({}, win.selected_monday(), date.today())
+
+    assert page.submitted == ["654321"]
+    assert "/2fa/verify" not in page.url
+
+
+def test_the_code_box_is_built_on_the_ui_thread_not_the_worker_thread(
+    qapp, monkeypatch, tmp_path,
+):
+    """Qt forbids touching a widget from any thread but the UI one, and a
+    QInputDialog raised off it is undefined behaviour, not an exception.
+
+    The trap is the receiver, not the signal: connected to a LAMBDA, Qt has no
+    object whose thread affinity it can consult and runs it in the EMITTING
+    thread -- measured, 'lambda ran on 31316' against a UI thread of 6792. A
+    bound method of a QObject living on the UI thread gets a queued connection
+    and runs where it belongs. Every other test here emits from the UI thread,
+    so this is the only one that can tell the difference.
+    """
+    import threading
+
+    from PySide6.QtCore import QThread as _QThread
+
+    win = _window_with_fetcher(monkeypatch, tmp_path)
+    ran_on = {}
+    monkeypatch.setattr(
+        type(win), "_ask_for_two_factor_code",
+        lambda self, attempt, reason: ran_on.setdefault(
+            "thread", threading.get_ident()) and "123456")
+
+    worker = win._new_worker(win._build_request())
+    thread = _QThread()
+    worker.moveToThread(thread)
+    # Emit from the worker thread, exactly as a real portal challenge would.
+    thread.started.connect(lambda: (worker.needs_code.emit(1, ""),
+                                    thread.quit()))
+    thread.start()
+    thread.wait(3000)
+    qapp.processEvents()
+
+    assert ran_on.get("thread") == threading.get_ident(), (
+        "the code box was built off the UI thread")

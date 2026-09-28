@@ -40,6 +40,7 @@ user might have it open for editing.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -259,6 +260,13 @@ def run_pipeline(
                      billable_note=billable_note)
 
 
+# How long the worker will wait for the UI thread to hand back a code. The wait
+# is bounded because an unanswered dialog would otherwise park this thread for
+# ever and leave the app unable to close cleanly. Generous, because on the other
+# end is a person reaching for their phone.
+CODE_WAIT_TIMEOUT_S = 300
+
+
 class PortalWorker(QObject):
     """Thin QObject wrapper around `run_pipeline`, meant to live on a
     QThread. Holds no pipeline logic of its own -- see the module docstring.
@@ -269,6 +277,11 @@ class PortalWorker(QObject):
     progress = Signal(str, int, int)
     finished = Signal(object)          # RunResult
     failed = Signal(str)
+    # (attempt, why the last code was refused). The reason travels with it
+    # because a wrong code and an expired one are the same observation from the
+    # portal's side, so a prompt without it can only guess -- and would tell
+    # someone who had simply been slow that they had mistyped.
+    needs_code = Signal(int, str)
 
     def __init__(
         self,
@@ -279,14 +292,48 @@ class PortalWorker(QObject):
     ) -> None:
         super().__init__()
         self._request = request
-        self._fetcher = fetcher if fetcher is not None else _default_fetcher
+        self._code: str | None = None
+        self._code_ready = threading.Event()
+        # Only the REAL fetchers are wrapped, and only to hand them a way to ask
+        # for a code. An INJECTED fetcher is stored exactly as given: every fake
+        # in this suite is a plain 3-argument callable, and re-signing it here
+        # would break the seam the whole test suite rests on.
+        if fetcher is not None:
+            self._fetcher = fetcher
+        else:
+            self._fetcher = (
+                lambda settings, monday, today: _default_fetcher(
+                    settings, monday, today, code_provider=self._ask_for_code))
         # Only the REAL path gets the real tickets fetch. When a caller injected a
         # fake fetcher and no ticket fetcher, the billable review is skipped rather
         # than reaching for the portal behind the test's back.
         if ticket_fetcher is None and fetcher is None:
-            from wtr.cli import _default_ticket_fetcher
-            ticket_fetcher = _default_ticket_fetcher
+            from wtr import cli as _cli
+            ticket_fetcher = (
+                lambda settings: _cli._default_ticket_fetcher(
+                    settings, code_provider=self._ask_for_code))
         self._ticket_fetcher = ticket_fetcher
+
+    # ------------------------------------------------------- two-factor code
+
+    def supply_code(self, code: str | None) -> None:
+        """Called from the UI thread once the operator has answered."""
+        self._code = code
+        self._code_ready.set()
+
+    def _ask_for_code(self, attempt: int, reason: str = "") -> str | None:
+        """Block until the UI thread returns a code, or the wait runs out.
+
+        Emit BEFORE waiting, never after: on the synchronous path the signal is
+        delivered directly, so the slot runs and answers during `emit`, and the
+        event is already set by the time `wait` is reached. Waiting first would
+        deadlock that path against itself.
+        """
+        self._code_ready.clear()
+        self.needs_code.emit(attempt, reason)
+        if not self._code_ready.wait(timeout=CODE_WAIT_TIMEOUT_S):
+            return None
+        return self._code
 
     @Slot()
     def run(self) -> None:

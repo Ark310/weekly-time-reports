@@ -21,9 +21,9 @@ from pathlib import Path
 from PySide6.QtCore import QDate, Qt, QThread
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (
-    QDateEdit, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSplitter,
-    QTabBar, QTabWidget, QVBoxLayout, QWidget,
+    QDateEdit, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QSizePolicy, QSplitter, QTabBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from wtr import __version__
@@ -83,6 +83,27 @@ class WeekEdit(QDateEdit):
         super().wheelEvent(event)
 
 
+# A run signs in TWICE -- the time ledger first, then a separate session for the
+# tickets report -- so it asks for two codes about a minute apart. Naming the
+# round is the difference between "the second box" and "the first one failed".
+SIGN_IN_STEPS = ("Time ledger", "Tickets report")
+
+
+def two_factor_prompt(attempt: int, reason: str, step: str = "") -> str:
+    """What the code box says.
+
+    A retry names what the PORTAL said, not a guess. A wrong code and an expired
+    one are the same observation from the portal's side, so a prompt without its
+    own words sends someone who was merely slow hunting for a typo.
+    """
+    where = f" ({step})" if step else ""
+    if attempt <= 1:
+        return f"Enter the 6-digit code from your authenticator app{where}."
+    return (f"That code was not accepted (attempt {attempt}): {reason}.\n"
+            f"Codes expire after 30 seconds - enter the newest one your "
+            f"authenticator shows{where}.")
+
+
 def selectable_week_range(today: date) -> tuple[date, date]:
     """The dates the Week field will accept: (floor, ceiling).
 
@@ -109,6 +130,10 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self._fetcher = fetcher
         self._ticket_fetcher = ticket_fetcher
+        # Which sign-in of this run is being challenged. Counted rather than
+        # reported by the worker: the rounds always run ledger-then-tickets, and
+        # a fresh `attempt == 1` is exactly what starts a new one.
+        self._signin_round = 0
         self.setWindowTitle(WINDOW_TITLE)
         self.setStyleSheet(palette.stylesheet())
 
@@ -463,6 +488,59 @@ class MainWindow(QMainWindow):
 
         return coverage_refusal(monday, today)
 
+    def _new_worker(self, request) -> PortalWorker:
+        """Build the worker and wire its two-factor prompt.
+
+        Both run paths come through here on purpose. A worker whose `needs_code`
+        is connected to nothing does not fail fast -- it parks for the full wait
+        and then reports the code as cancelled, while this window sat there able
+        to ask for one.
+        """
+        worker = PortalWorker(request, fetcher=self._fetcher,
+                              ticket_fetcher=self._ticket_fetcher)
+        # A BOUND METHOD of this window, never a lambda. Connected to a lambda,
+        # Qt has no object whose thread affinity it can consult and runs it in
+        # the EMITTING thread -- so the dialog would be built on the worker
+        # thread, which is undefined behaviour rather than an exception. A bound
+        # method of a QObject living on the UI thread gets a queued connection
+        # and runs where widgets are legal. Measured both ways; see
+        # test_the_code_box_is_built_on_the_ui_thread_not_the_worker_thread.
+        self._worker = worker
+        worker.needs_code.connect(self._on_needs_code)
+        return worker
+
+    def _on_needs_code(self, attempt: int, reason: str) -> None:
+        """Answer the worker's request for a code. Always on the UI thread.
+
+        The worker is parked on an Event until this replies, so every path out
+        of here must call `supply_code` -- including the one where the worker
+        has already gone, or the run would hang on a reply that never comes.
+        """
+        worker = self._worker
+        if worker is None:
+            return
+        worker.supply_code(self._ask_for_two_factor_code(attempt, reason))
+
+    def _ask_for_two_factor_code(self, attempt: int, reason: str) -> str | None:
+        """Show the code box. Runs on the UI thread, where dialogs are legal.
+
+        Returns None when dismissed, and that answer still has to be delivered:
+        the worker is parked on an Event, so a cancelled box that returns nothing
+        at all leaves it waiting for the full timeout.
+        """
+        if attempt <= 1:
+            self._signin_round += 1
+        round_ = min(max(self._signin_round, 1), len(SIGN_IN_STEPS))
+        step = SIGN_IN_STEPS[round_ - 1]
+        code, said_ok = QInputDialog.getText(
+            self, "Two-factor verification",
+            two_factor_prompt(attempt, reason, step),
+            QLineEdit.EchoMode.Normal)
+        if not said_ok:
+            self._log("Two-factor code cancelled.")
+            return None
+        return code.strip()
+
     def start_run(self) -> None:
         ok, why = self.state.can_run()
         if not ok:
@@ -477,6 +555,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Week not available", refusal)
             return
 
+        self._signin_round = 0
         self.run_button.setEnabled(False)
         self.progress.setValue(0)
         self.progress.setVisible(True)
@@ -484,8 +563,7 @@ class MainWindow(QMainWindow):
                   f"(week of {monday.isoformat()})")
 
         self._thread = QThread(self)
-        self._worker = PortalWorker(request, fetcher=self._fetcher,
-                                    ticket_fetcher=self._ticket_fetcher)
+        self._worker = self._new_worker(request)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
@@ -508,8 +586,7 @@ class MainWindow(QMainWindow):
         if refusal:
             self._log(f"Run failed: {refusal}")
             return
-        worker = PortalWorker(request, fetcher=self._fetcher,
-                                    ticket_fetcher=self._ticket_fetcher)
+        worker = self._new_worker(request)
         worker.progress.connect(self._on_progress)
         worker.finished.connect(self._on_finished)
         worker.failed.connect(self._on_failed)

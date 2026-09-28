@@ -256,3 +256,96 @@ def test_a_tickets_report_deviation_reaches_the_report(tmp_path):
                           ticket_fetcher=unavailable)
     assert any(d.kind == "tickets_report_unavailable"
                for d in result.report.deviations)
+
+
+# ------------------------------------------------- asking for a two-factor code
+#
+# The portal's code expires in 30 seconds, so it has to be asked for at the
+# moment the portal wants it -- mid-run, from the worker thread -- and Qt forbids
+# touching a dialog from anywhere but the UI thread. The worker therefore emits a
+# signal and waits; the UI thread shows the prompt and hands the answer back.
+
+
+def test_the_worker_asks_for_a_code_and_waits_for_the_answer(qapp):
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub())
+
+    worker.needs_code.connect(lambda attempt, reason: worker.supply_code("123456"))
+    assert worker._ask_for_code(1, "") == "123456"
+
+
+def test_the_prompt_carries_the_attempt_and_why_the_last_code_was_refused(qapp):
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub())
+
+    seen = []
+    worker.needs_code.connect(
+        lambda attempt, reason: (seen.append((attempt, reason)),
+                                 worker.supply_code("000000")))
+    worker._ask_for_code(2, "That code has expired")
+    assert seen == [(2, "That code has expired")]
+
+
+def test_an_unanswered_prompt_does_not_park_the_worker_for_ever(qapp, monkeypatch):
+    """Nothing is connected, so no answer can arrive. Without a bounded wait the
+    thread would sit here for ever and the app could not close cleanly."""
+    import wtr.gui.worker as worker_mod
+
+    monkeypatch.setattr(worker_mod, "CODE_WAIT_TIMEOUT_S", 0.05)
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub())
+
+    assert worker._ask_for_code(1, "") is None
+
+
+def test_a_cancelled_prompt_comes_back_as_no_code(qapp):
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub())
+
+    worker.needs_code.connect(lambda attempt, reason: worker.supply_code(None))
+    assert worker._ask_for_code(1, "") is None
+
+
+def test_the_real_fetchers_are_given_a_way_to_ask_for_a_code(qapp, monkeypatch):
+    """The wiring that makes the prompt appear at all. Both real fetchers open
+    their own browser and sign in, so both need the provider."""
+    import wtr.cli as cli_mod
+    import wtr.gui.worker as worker_mod
+
+    seen = {}
+
+    def fake_fetcher(settings, monday, today, *, code_provider=None):
+        seen["ledger"] = code_provider
+        return ([], [], [], [], [], [], [])
+
+    def fake_ticket_fetcher(settings, *, code_provider=None):
+        seen["tickets"] = code_provider
+        return {}, []
+
+    monkeypatch.setattr(worker_mod, "_default_fetcher", fake_fetcher)
+    monkeypatch.setattr(cli_mod, "_default_ticket_fetcher", fake_ticket_fetcher)
+
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub())
+
+    worker._fetcher({}, MONDAY, TODAY)
+    worker._ticket_fetcher({})
+    assert seen["ledger"] == worker._ask_for_code
+    assert seen["tickets"] == worker._ask_for_code
+
+
+def test_an_injected_fetcher_is_left_exactly_as_it_was(qapp):
+    """The seam every test in this suite relies on. A 3-argument fake must not
+    be wrapped, re-signed, or handed a provider it never asked for."""
+    def fake(settings, monday, today):
+        return ([], [], [], [], [], [], [])
+
+    worker = PortalWorker.__new__(PortalWorker)
+    PortalWorker.__init__(worker, _request_stub(), fetcher=fake)
+    assert worker._fetcher is fake
+
+
+def _request_stub():
+    from pathlib import Path as _P
+    return RunRequest(monday=MONDAY, today=TODAY, settings={}, roster=[],
+                      selected=set(), output_root=_P("."))

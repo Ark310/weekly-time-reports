@@ -75,8 +75,17 @@ def output_path(root: Path, window: Sequence[date]) -> Path:
     return Path(root) / month_dir / week_dir / name
 
 
-def _default_fetcher(settings: dict, monday: date, today: date):
-    """Real portal fetch. Imported lazily so tests never need Playwright."""
+def _default_fetcher(settings: dict, monday: date, today: date,
+                     *, code_provider=None):
+    """Real portal fetch. Imported lazily so tests never need Playwright.
+
+    `code_provider` is how the portal's two-factor prompt reaches a human. The
+    GUI passes one that raises a dialog on the UI thread; every unattended
+    caller -- plain `wtr run`, and the weekly `--headless-email` task -- passes
+    nothing, and `login()` then refuses with a message saying what to do. That
+    is deliberate: a scheduled run has nobody to answer, and hanging on a dialog
+    no one will see is worse than failing while saying why.
+    """
     from wtr.portal.browser import PortalBrowser
     from wtr.portal.holidays import fetch_holidays
     from wtr.portal.ledger import fetch_ledger
@@ -94,7 +103,8 @@ def _default_fetcher(settings: dict, monday: date, today: date):
     with tempfile.TemporaryDirectory() as tmp:
         with PortalBrowser(settings["portal_url"],
                            headless=settings.get("headless", True)) as browser:
-            login(browser, username, load_password(username))
+            login(browser, username, load_password(username),
+                  code_provider=code_provider)
             rows, ledger_devs, records = fetch_ledger(
                 browser, monday, Path(tmp), today)
             leaves, leave_devs = fetch_leaves(browser)
@@ -105,13 +115,18 @@ def _default_fetcher(settings: dict, monday: date, today: date):
     return rows, rows, leaves, calendar_entries, users, deviations, records
 
 
-def _default_ticket_fetcher(settings: dict):
+def _default_ticket_fetcher(settings: dict, *, code_provider=None):
     """Pull the All Tickets Report for the billable review.
 
     A SEPARATE session from `_default_fetcher` on purpose. It costs one extra login
     and one ~12s export, and it keeps the seven-element fetcher contract every fake
     in the suite matches, while making sure a slow or missing tickets report can
     never take the weekly report down with it.
+
+    With two-factor live that second login costs a second code, about a minute
+    after the first. Kept anyway, deliberately: merging the sessions to save one
+    prompt would put the weekly report back at the mercy of the tickets export,
+    which is the thing this separation exists to prevent.
     """
     from wtr.portal.browser import PortalBrowser
     from wtr.portal.login import login
@@ -124,7 +139,8 @@ def _default_ticket_fetcher(settings: dict):
     with tempfile.TemporaryDirectory() as tmp:
         with PortalBrowser(settings["portal_url"],
                            headless=settings.get("headless", True)) as browser:
-            login(browser, username, load_password(username))
+            login(browser, username, load_password(username),
+                  code_provider=code_provider)
             return fetch_ticket_facts(browser, Path(tmp))
 
 
