@@ -6,13 +6,15 @@
 ![Playwright](https://img.shields.io/badge/Playwright-portal%20export-45ba4b?logo=playwright)
 ![Qt](https://img.shields.io/badge/PySide6-desktop%20GUI-41cd52?logo=qt)
 ![openpyxl](https://img.shields.io/badge/openpyxl-Excel-217346)
-![Tests](https://img.shields.io/badge/tests-783%20passing-0a9edc)
+![Tests](https://img.shields.io/badge/tests-811%20passing-0a9edc)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Built with Claude Code](https://img.shields.io/badge/Built%20with-Claude%20Code-d97757?logo=anthropic)
 
 <!-- showcase:banner:start -->
 > 🧭 Part of **Abdul Raqeeb Khatri's portfolio**: [📂 Hub](https://github.com/Ark310/portfolio) · [🌐 Site](https://ark310.github.io) · [💼 Experience](https://github.com/Ark310/experience)
 <!-- showcase:banner:end -->
+
+> 🧩 Now also part of [reporting-tools-suite](https://github.com/Ark310/reporting-tools-suite), the unified desktop app.
 
 ## Overview
 
@@ -47,7 +49,7 @@ Every week an analyst pivoted a month of time-ledger rows in Excel, hand-typed l
 
 ## Features
 
-- **Portal extraction**: a Playwright session logs in (password from the Windows keyring), exports the time ledger via the portal's *Export CSV* report, and pages through users, leaves and the Holidays & Overtime calendar.
+- **Portal extraction**: a Playwright session logs in (password from the Windows keyring, plus a two-factor code requested only when the portal asks for one), exports the time ledger via the portal's *Export CSV* report, and pages through users, leaves and the Holidays & Overtime calendar.
 - **Availability-aware engine**: leave weights live in one table (Leave/Absent/Sick 1.0, Half Day from settings, LateIn/EarlyOut 0.0), holidays apply by location (Onshore / Offshore), and department averages use real headcounts.
 - **Deviation log**: every place the result differs from the legacy method (bad durations, unknown users, excluded members who logged time) is written to a Validation sheet, not hidden.
 - **Two flag tiers**: red below `red_threshold`, amber up to `standard_hours`, driven by settings.
@@ -67,7 +69,7 @@ Every week an analyst pivoted a month of time-ledger rows in Excel, hand-typed l
 | Email + schedule | Outlook via COM, Windows Task Scheduler |
 | Secrets | `keyring` (Windows Credential Manager) |
 | Packaging | PyInstaller (`wtr.spec`) |
-| Tests | pytest, 783 offline tests (+2 opt-in `live` tests) |
+| Tests | pytest, 811 offline tests (+2 opt-in `live` tests) |
 
 ## Architecture
 
@@ -100,7 +102,7 @@ flowchart LR
     CLI[wtr.cli] --> portal
 ```
 
-`wtr.core` never touches the network or the filesystem, which is why most of the 783 tests run
+`wtr.core` never touches the network or the filesystem, which is why most of the 811 tests run
 in milliseconds against synthetic rows.
 
 ## Getting Started
@@ -149,14 +151,14 @@ wtr/
 ├── store/              # settings, keyring lookup, roster, holidays, last-run cache
 └── gui/                # PySide6 window, panes, worker thread, splash, palette
 scripts/                # replay legacy samples, back-fill holidays, audit roster, fetch departments, icon
-tests/                  # 783 tests; synthetic fixtures only
+tests/                  # 811 tests; synthetic fixtures only
 docs/                   # design spec, portal recon, phase plans, Phase 2 handoff + release notes
 examples/               # synthetic roster and holiday files
 ```
 
 ## Project Journey
 
-143 commits between **29 Jul 2026** and **9 Sep 2026**, tagged `v0.0.2` → `v1.0.1`.
+144 commits between **29 Jul 2026** and **28 Sep 2026**, tagged `v0.0.2` → `v1.0.1`, then v1.0.2.
 
 | Version | Date | Milestone |
 |---------|------|-----------|
@@ -169,6 +171,7 @@ examples/               # synthetic roster and holiday files
 | v0.0.8–v0.0.11 | 26–27 Aug | Billable review (then narrowed after real false positives), PDF rework, a workbook-corruption fix, copyable grids, and the operator's 24-column layout everywhere. |
 | **v1.0.1** | 28 Aug | LateIn/EarlyOut had been charged as a whole day of absence, so seven people read clean who were not. Weights moved to one table, the two flag tiers came straight from settings, and a UI contrast audit took disabled buttons from 1.62:1 to 4.90:1. |
 | post-1.0 | 9 Sep | The week field can no longer drift a year. |
+| v1.0.2 | 28 Sep | The portal started asking for a 6-digit authenticator code. The code is requested only when the portal asks for it, because it expires in 30 seconds. A refused code is retried with a fresh one, and the code page is no longer mistaken for a successful sign-in. |
 
 **Lessons from the history:** reproducing the legacy numbers exactly *first* (48/48) made every
 later deviation defensible. Waits sized from measured render times beat fixed sleeps. A packaged
@@ -182,9 +185,9 @@ test-driven implementation → whole-branch review workflow. The spec, the porta
 four phase plans are in [`docs/`](docs/).
 
 - **27** Claude Code sessions
-- **143** commits, all co-authored with Claude; **46** already carried a Claude (Opus) co-author trailer in the original history
+- **144** commits, all co-authored with Claude; **47** already carried a Claude (Opus) co-author trailer in the original history
 - **11** tagged releases in 31 days
-- **783** tests passing, about **10,200** lines of application Python and **11,200** lines of tests
+- **811** tests passing, about **10,200** lines of application Python and **11,200** lines of tests
 
 Claude did the portal reconnaissance, wrote the spec and plans, and implemented each task behind
 tests. The operator supplied real weeks to verify against and ruled on every judgement call
