@@ -44,7 +44,7 @@ Every week an analyst pivoted a month of time-ledger rows in Excel, hand-typed l
 - Availability-aware hours from real leave and holiday records; the deviation log was cut from 111 to 30 on real data.
 - 11 tagged releases in 31 days.
 
-`48/48 legacy match` · `783 tests` · `11 releases`
+`48/48 legacy match` · `811 tests` · `11 releases`
 <!-- showcase:why-impact:end -->
 
 ## Features
